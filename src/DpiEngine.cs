@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -17,7 +18,8 @@ namespace RobloxDPITurbo
         ZeroStutterAutoTtl = 0,
         PureFragmentation = 1,
         ClassicFixedTtl5 = 2,
-        FilteredRobloxDiscord = 3
+        FilteredRobloxDiscord = 3,
+        SuperonlineBadSeq = 4
     }
 
     public sealed class DpiEngineConfig
@@ -27,6 +29,12 @@ namespace RobloxDPITurbo
         public ushort DnsPort { get; set; }
         public string BlacklistFilePath { get; set; }
         public bool PrewarmDnsOnStart { get; set; }
+        public bool BlockIpv6Dns { get; set; }
+        public bool EnableDiscordRtcFix { get; set; }
+        public bool SplitAtMidSni { get; set; }
+        public bool BlockQuicInitial { get; set; }
+        public bool UseDohProxy { get; set; }
+        public string DohEndpointUrl { get; set; }
 
         public DpiEngineConfig()
         {
@@ -35,6 +43,12 @@ namespace RobloxDPITurbo
             DnsPort = 53;
             BlacklistFilePath = null;
             PrewarmDnsOnStart = true;
+            BlockIpv6Dns = true;
+            EnableDiscordRtcFix = true;
+            SplitAtMidSni = true;
+            BlockQuicInitial = true;
+            UseDohProxy = false;
+            DohEndpointUrl = "https://1.1.1.1/dns-query";
         }
     }
 
@@ -45,7 +59,11 @@ namespace RobloxDPITurbo
         public long HttpRequestsFragmented { get; set; }
         public long FakePacketsSent { get; set; }
         public long DnsQueriesRedirected { get; set; }
+        public long Ipv6DnsBlocked { get; set; }
+        public long DiscordVoiceDesyncs { get; set; }
+        public long QuicInitialsBlocked { get; set; }
         public long TotalPacketsProcessed { get; set; }
+        public long TotalBytesProcessed { get; set; }
         public string LastSniDomain { get; set; }
         public DateTime StartTimeUtc { get; set; }
     }
@@ -90,8 +108,23 @@ namespace RobloxDPITurbo
         private static readonly byte[] LocationHttpPrefix = Encoding.ASCII.GetBytes("location:");
         private static readonly byte[] HttpSchemeBytes = Encoding.ASCII.GetBytes("http://");
 
+        private sealed class CachedDns
+        {
+            public readonly byte[] ResponseBytes;
+            public readonly DateTime ExpiresUtc;
+
+            public CachedDns(byte[] responseBytes, DateTime expiresUtc)
+            {
+                ResponseBytes = responseBytes;
+                ExpiresUtc = expiresUtc;
+            }
+        }
+
         private readonly object _lifecycleLock = new object();
         private readonly object _stateLock = new object();
+        private readonly object _dohSendLock = new object();
+        private readonly ConcurrentDictionary<string, CachedDns> _dohCache = new ConcurrentDictionary<string, CachedDns>(StringComparer.Ordinal);
+        private int _dohInFlight;
 
         // Single-thread owned packet tracking tables (no locking in packet hot path)
         private readonly uint[] _dnsOrigServerBySrcPort = new uint[65536];
@@ -111,13 +144,23 @@ namespace RobloxDPITurbo
         private DpiMode _activeMode = DpiMode.ZeroStutterAutoTtl;
         private uint _targetDnsIpUint;
         private ushort _targetDnsPort = 53;
+        private bool _blockIpv6Dns = true;
+        private bool _enableDiscordRtcFix = true;
+        private bool _splitAtMidSni = true;
+        private bool _blockQuicInitial = true;
+        private bool _useDohProxy;
+        private string _dohEndpointUrl = "https://1.1.1.1/dns-query";
         private HashSet<string> _allowedDomains;
 
         private long _tlsHandshakesFragmented;
         private long _httpRequestsFragmented;
         private long _fakePacketsSent;
         private long _dnsQueriesRedirected;
+        private long _ipv6DnsQueriesBlocked;
+        private long _discordVoiceDesyncs;
+        private long _quicInitialsBlocked;
         private long _totalPacketsProcessed;
+        private long _totalBytesProcessed;
         private string _lastSniDomain;
         private DateTime _startTimeUtc = DateTime.MinValue;
 
@@ -131,12 +174,28 @@ namespace RobloxDPITurbo
 
         public static bool TestFilterCompilation(string dnsIpv4, out string error)
         {
-            return TestFilterCompilation(dnsIpv4, 53, out error);
+            return TestFilterCompilation(dnsIpv4, 53, true, true, true, out error);
         }
 
-        private static bool TestFilterCompilation(string dnsIpv4, ushort dnsPort, out string error)
+        public static bool TestFilterCompilation(
+            string dnsIpv4,
+            ushort dnsPort,
+            bool blockIpv6Dns,
+            bool enableDiscordRtcFix,
+            out string error)
         {
-            string filter = BuildFilterString(dnsIpv4, dnsPort, out error);
+            return TestFilterCompilation(dnsIpv4, dnsPort, blockIpv6Dns, enableDiscordRtcFix, true, out error);
+        }
+
+        public static bool TestFilterCompilation(
+            string dnsIpv4,
+            ushort dnsPort,
+            bool blockIpv6Dns,
+            bool enableDiscordRtcFix,
+            bool blockQuicInitial,
+            out string error)
+        {
+            string filter = BuildFilterString(dnsIpv4, dnsPort, blockIpv6Dns, enableDiscordRtcFix, blockQuicInitial, out error);
             if (filter == null)
             {
                 return false;
@@ -210,6 +269,56 @@ namespace RobloxDPITurbo
                 _targetDnsIpUint = ((uint)dnsBytes[0] << 24) | ((uint)dnsBytes[1] << 16) | ((uint)dnsBytes[2] << 8) | dnsBytes[3];
                 _targetDnsPort = dnsPort;
                 _activeMode = effective.Mode;
+                _blockIpv6Dns = effective.BlockIpv6Dns;
+                _enableDiscordRtcFix = effective.EnableDiscordRtcFix;
+                _splitAtMidSni = effective.SplitAtMidSni;
+                _blockQuicInitial = effective.BlockQuicInitial;
+                _useDohProxy = effective.UseDohProxy;
+                _dohEndpointUrl = string.IsNullOrEmpty(effective.DohEndpointUrl)
+                    ? "https://1.1.1.1/dns-query"
+                    : effective.DohEndpointUrl.Trim();
+
+                if (_useDohProxy)
+                {
+                    Uri dohUri;
+                    if (!Uri.TryCreate(_dohEndpointUrl, UriKind.Absolute, out dohUri) ||
+                        !string.Equals(dohUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                    {
+                        errorMessage = "Geçersiz DoH HTTPS adresi.";
+                        return false;
+                    }
+
+                    _dohCache.Clear();
+                    try
+                    {
+                        ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                    }
+                    catch
+                    {
+                    }
+
+                    try
+                    {
+                        ServicePoint sp = ServicePointManager.FindServicePoint(dohUri);
+                        sp.ConnectionLimit = 32;
+                        sp.Expect100Continue = false;
+                        sp.UseNagleAlgorithm = false;
+                    }
+                    catch
+                    {
+                    }
+
+                    if (dohUri.HostNameType == UriHostNameType.Dns)
+                    {
+                        try
+                        {
+                            Dns.GetHostAddresses(dohUri.Host);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
 
                 // Load domain filter list if FilteredRobloxDiscord mode
                 HashSet<string> domainSet = null;
@@ -260,14 +369,26 @@ namespace RobloxDPITurbo
 
                 // Build and pre-compile WinDivert filter
                 string filterError;
-                string filter = BuildFilterString(dnsAddr.ToString(), dnsPort, out filterError);
+                string filter = BuildFilterString(
+                    dnsAddr.ToString(),
+                    dnsPort,
+                    _blockIpv6Dns,
+                    _enableDiscordRtcFix,
+                    _blockQuicInitial,
+                    out filterError);
                 if (filter == null)
                 {
                     errorMessage = filterError;
                     return false;
                 }
 
-                if (!TestFilterCompilation(dnsAddr.ToString(), dnsPort, out filterError))
+                if (!TestFilterCompilation(
+                    dnsAddr.ToString(),
+                    dnsPort,
+                    _blockIpv6Dns,
+                    _enableDiscordRtcFix,
+                    _blockQuicInitial,
+                    out filterError))
                 {
                     errorMessage = filterError;
                     return false;
@@ -360,10 +481,15 @@ namespace RobloxDPITurbo
                 _workerThread.Start();
 
                 RaiseLog(string.Format(
-                    "[MOTOR] Başlatıldı -> Mod: {0} | DNS: {1}:{2} | Öncelik: High/Highest",
+                    "[MOTOR] Başlatıldı -> Mod: {0} | DNS: {1}:{2} | Mid-SNI: {3} | IPv6-DNS: {4} | RTC: {5} | QUIC: {6} | DoH: {7}",
                     _activeMode,
                     dnsAddr,
-                    dnsPort));
+                    dnsPort,
+                    _splitAtMidSni ? "Açık" : "Kapalı",
+                    _blockIpv6Dns ? "Engelli" : "Açık",
+                    _enableDiscordRtcFix ? "Açık" : "Kapalı",
+                    _blockQuicInitial ? "Engelli" : "Açık",
+                    _useDohProxy ? "Açık" : "Kapalı"));
 
                 // Flush DNS cache so stale ISP-poisoned entries are cleared immediately
                 NetworkTools.FlushDnsCache(RaiseLog);
@@ -407,19 +533,23 @@ namespace RobloxDPITurbo
                 }
                 _workerThread = null;
 
-                if (h != IntPtr.Zero && h != NativeWinDivert.INVALID_HANDLE_VALUE)
-                {
-                    try
-                    {
-                        NativeWinDivert.WinDivertClose(h);
-                    }
-                    catch
-                    {
-                    }
-                }
-                _handle = NativeWinDivert.INVALID_HANDLE_VALUE;
-
                 _isRunning = false;
+                lock (_dohSendLock)
+                {
+                    if (h != IntPtr.Zero && h != NativeWinDivert.INVALID_HANDLE_VALUE)
+                    {
+                        try
+                        {
+                            NativeWinDivert.WinDivertClose(h);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    _handle = NativeWinDivert.INVALID_HANDLE_VALUE;
+                }
+                _dohCache.Clear();
+
                 lock (_stateLock)
                 {
                     _startTimeUtc = DateTime.MinValue;
@@ -437,7 +567,11 @@ namespace RobloxDPITurbo
             snap.HttpRequestsFragmented = Interlocked.Read(ref _httpRequestsFragmented);
             snap.FakePacketsSent = Interlocked.Read(ref _fakePacketsSent);
             snap.DnsQueriesRedirected = Interlocked.Read(ref _dnsQueriesRedirected);
+            snap.Ipv6DnsBlocked = Interlocked.Read(ref _ipv6DnsQueriesBlocked);
+            snap.DiscordVoiceDesyncs = Interlocked.Read(ref _discordVoiceDesyncs);
+            snap.QuicInitialsBlocked = Interlocked.Read(ref _quicInitialsBlocked);
             snap.TotalPacketsProcessed = Interlocked.Read(ref _totalPacketsProcessed);
+            snap.TotalBytesProcessed = Interlocked.Read(ref _totalBytesProcessed);
 
             lock (_stateLock)
             {
@@ -453,7 +587,11 @@ namespace RobloxDPITurbo
             Interlocked.Exchange(ref _httpRequestsFragmented, 0);
             Interlocked.Exchange(ref _fakePacketsSent, 0);
             Interlocked.Exchange(ref _dnsQueriesRedirected, 0);
+            Interlocked.Exchange(ref _ipv6DnsQueriesBlocked, 0);
+            Interlocked.Exchange(ref _discordVoiceDesyncs, 0);
+            Interlocked.Exchange(ref _quicInitialsBlocked, 0);
             Interlocked.Exchange(ref _totalPacketsProcessed, 0);
+            Interlocked.Exchange(ref _totalBytesProcessed, 0);
 
             lock (_stateLock)
             {
@@ -508,8 +646,31 @@ namespace RobloxDPITurbo
                 }
 
                 Interlocked.Increment(ref _totalPacketsProcessed);
+                Interlocked.Add(ref _totalBytesProcessed, (long)recvLen);
 
-                if (recvLen < 20 || (pkt[0] >> 4) != 4)
+                if (recvLen < 1)
+                {
+                    continue;
+                }
+
+                int ipVersion = pkt[0] >> 4;
+                if (ipVersion == 6)
+                {
+                    if (_blockIpv6Dns &&
+                        addr.IsOutbound &&
+                        recvLen >= 48 &&
+                        pkt[6] == 17 &&
+                        ReadUInt16BE(pkt, 42) == 53)
+                    {
+                        Interlocked.Increment(ref _ipv6DnsQueriesBlocked);
+                        continue;
+                    }
+
+                    NativeWinDivert.WinDivertSend(_handle, pkt, recvLen, out sentLen, ref addr);
+                    continue;
+                }
+
+                if (recvLen < 20 || ipVersion != 4)
                 {
                     NativeWinDivert.WinDivertSend(_handle, pkt, recvLen, out sentLen, ref addr);
                     continue;
@@ -542,7 +703,7 @@ namespace RobloxDPITurbo
 
                 if (protocol == 17)
                 {
-                    HandleUdpPacket(pkt, recvLen, ipHdrLen, ipTotalLen, isOutbound, ref addr);
+                    HandleUdpPacket(pkt, fakeBuf, recvLen, ipHdrLen, ipTotalLen, isOutbound, ref addr);
                     continue;
                 }
 
@@ -560,6 +721,7 @@ namespace RobloxDPITurbo
 
         private void HandleUdpPacket(
             byte[] pkt,
+            byte[] fakeBuf,
             uint recvLen,
             int ipHdrLen,
             int ipTotalLen,
@@ -584,10 +746,27 @@ namespace RobloxDPITurbo
                     return;
                 }
 
-                uint origDstIp = ReadUInt32BE(pkt, 16);
-                _dnsOrigServerBySrcPort[udpSrcPort] = origDstIp;
+                if (_useDohProxy)
+                {
+                    int dnsOffset = ipHdrLen + 8;
+                    int dnsLen = ipTotalLen - dnsOffset;
+                    if (dnsLen >= 12)
+                    {
+                        uint origSrcIp = ReadUInt32BE(pkt, 12);
+                        uint origDstIp = ReadUInt32BE(pkt, 16);
+                        ushort origIpId = ReadUInt16BE(pkt, 4);
+                        byte[] dnsQueryCopy = new byte[dnsLen];
+                        Buffer.BlockCopy(pkt, dnsOffset, dnsQueryCopy, 0, dnsLen);
+                        WINDIVERT_ADDRESS capturedAddr = addr;
+                        QueueDohResolution(dnsQueryCopy, origSrcIp, origDstIp, udpSrcPort, origIpId, capturedAddr);
+                    }
+                    return; // Drop original plaintext UDP 53 query
+                }
 
-                if (origDstIp != _targetDnsIpUint || _targetDnsPort != 53)
+                uint origDnsDstIp = ReadUInt32BE(pkt, 16);
+                _dnsOrigServerBySrcPort[udpSrcPort] = origDnsDstIp;
+
+                if (origDnsDstIp != _targetDnsIpUint || _targetDnsPort != 53)
                 {
                     WriteUInt32BE(pkt, 16, _targetDnsIpUint);
                     if (_targetDnsPort != 53)
@@ -607,7 +786,65 @@ namespace RobloxDPITurbo
                 return;
             }
 
-            if (!isOutbound && udpSrcPort == _targetDnsPort && !BypassDnsSrcPorts[udpDstPort])
+            // QUIC (UDP 443) Initial packet blocking for fast TCP/TLS fallback
+            if (isOutbound && _blockQuicInitial && udpDstPort == 443)
+            {
+                int quicOffset = ipHdrLen + 8;
+                int quicLen = ipTotalLen - quicOffset;
+                if (IsQuicInitialPacket(pkt, quicOffset, quicLen))
+                {
+                    Interlocked.Increment(ref _quicInitialsBlocked);
+                    RaiseLog("[QUIC-DROP] HTTP/3 QUIC engellendi -> hızlı TCP/TLS geçişi");
+                    return;
+                }
+            }
+
+            // Discord Voice (RTC Connecting) UDP IP Discovery desync
+            if (isOutbound && _enableDiscordRtcFix && udpDstPort >= 50000)
+            {
+                int udpPayloadOffset = ipHdrLen + 8;
+                int udpPayloadLen = ipTotalLen - udpPayloadOffset;
+                if (udpPayloadLen == 74 &&
+                    pkt[udpPayloadOffset] == 0x00 &&
+                    pkt[udpPayloadOffset + 1] == 0x01 &&
+                    pkt[udpPayloadOffset + 2] == 0x00 &&
+                    pkt[udpPayloadOffset + 3] == 0x46)
+                {
+                    const int decoyPayloadLen = 8;
+                    int decoyTotalLen = udpPayloadOffset + decoyPayloadLen;
+                    if (decoyTotalLen <= fakeBuf.Length)
+                    {
+                        Buffer.BlockCopy(pkt, 0, fakeBuf, 0, udpPayloadOffset);
+                        Array.Clear(fakeBuf, udpPayloadOffset, decoyPayloadLen);
+
+                        ushort origIpId = ReadUInt16BE(pkt, 4);
+                        WriteUInt16BE(fakeBuf, 2, (ushort)decoyTotalLen);
+                        WriteUInt16BE(fakeBuf, 4, unchecked((ushort)(origIpId - 1)));
+                        fakeBuf[8] = 3;
+                        fakeBuf[10] = 0;
+                        fakeBuf[11] = 0;
+                        WriteUInt16BE(fakeBuf, ipHdrLen + 4, (ushort)(8 + decoyPayloadLen));
+                        fakeBuf[ipHdrLen + 6] = 0;
+                        fakeBuf[ipHdrLen + 7] = 0;
+
+                        WINDIVERT_ADDRESS fakeAddr = addr;
+                        fakeAddr.IsImpostor = true;
+                        fakeAddr.ClearChecksumFlags();
+                        NativeWinDivert.WinDivertHelperCalcChecksums(fakeBuf, (uint)decoyTotalLen, ref fakeAddr, 0);
+
+                        if (NativeWinDivert.WinDivertSend(_handle, fakeBuf, (uint)decoyTotalLen, out sentLen, ref fakeAddr))
+                        {
+                            Interlocked.Increment(ref _discordVoiceDesyncs);
+                            RaiseLog(string.Format("[DISCORD-RTC] Ses el sıkışma desync (Port: {0})", udpDstPort));
+                        }
+                    }
+
+                    NativeWinDivert.WinDivertSend(_handle, pkt, recvLen, out sentLen, ref addr);
+                    return;
+                }
+            }
+
+            if (!isOutbound && !_useDohProxy && udpSrcPort == _targetDnsPort && !BypassDnsSrcPorts[udpDstPort])
             {
                 uint srcIp = ReadUInt32BE(pkt, 12);
                 if (srcIp == _targetDnsIpUint)
@@ -701,8 +938,10 @@ namespace RobloxDPITurbo
                 return;
             }
 
+            int sniOffset = 0;
+            int sniLen = 0;
             string domain = isTls
-                ? TryExtractTlsSni(pkt, payloadOffset, payloadLen)
+                ? TryExtractTlsSniWithOffset(pkt, payloadOffset, payloadLen, out sniOffset, out sniLen)
                 : TryExtractHttpHost(pkt, payloadOffset, payloadLen);
 
             if (!string.IsNullOrEmpty(domain))
@@ -724,9 +963,22 @@ namespace RobloxDPITurbo
                 }
             }
 
+            // Equal-length HTTP Host tampering in SuperonlineBadSeq mode (no byte insertion/deletion)
+            if (_activeMode == DpiMode.SuperonlineBadSeq && isHttp)
+            {
+                TamperHttpHostInPlace(pkt, payloadOffset, payloadLen);
+            }
+
             // Send fake packet if active mode enables fake injection
             byte fakeTtlUsed = 0;
-            if (_activeMode != DpiMode.PureFragmentation)
+            bool usedBadSeq = false;
+            if (_activeMode == DpiMode.SuperonlineBadSeq)
+            {
+                SendFakePacket(pkt, fakeBuf, ipHdrLen, tcpHdrLen, isTls, 128, true, ref addr);
+                fakeTtlUsed = 128;
+                usedBadSeq = true;
+            }
+            else if (_activeMode != DpiMode.PureFragmentation)
             {
                 byte fakeTtl = 0;
                 if (_activeMode == DpiMode.ClassicFixedTtl5)
@@ -741,48 +993,152 @@ namespace RobloxDPITurbo
 
                 if (fakeTtl > 0)
                 {
-                    SendFakePacket(pkt, fakeBuf, ipHdrLen, tcpHdrLen, isTls, fakeTtl, ref addr);
+                    SendFakePacket(pkt, fakeBuf, ipHdrLen, tcpHdrLen, isTls, fakeTtl, false, ref addr);
                     fakeTtlUsed = fakeTtl;
                 }
             }
 
-            // Reverse Native Fragmentation: split at offset 2, send Fragment 2 FIRST, Fragment 1 SECOND
             int hdrTotalLen = ipHdrLen + tcpHdrLen;
-            int frag2PayloadLen = payloadLen - 2;
-            int frag2TotalLen = hdrTotalLen + frag2PayloadLen;
-            int frag1TotalLen = hdrTotalLen + 2;
-
             ushort origIpId = ReadUInt16BE(pkt, 4);
             uint origSeq = ReadUInt32BE(pkt, ipHdrLen + 4);
 
-            // Build Fragment 2 (remaining bytes, SeqNum = origSeq + 2)
+            // SuperonlineBadSeq 3-way reverse multi-split on TLS ClientHello (payloadLen > 10)
+            if (_activeMode == DpiMode.SuperonlineBadSeq && isTls && payloadLen > 10)
+            {
+                int split1 = 2;
+                int split2;
+                if (_splitAtMidSni && sniOffset > 2 && sniLen > 2)
+                {
+                    split2 = sniOffset + (sniLen / 2);
+                    if (split2 < 4)
+                    {
+                        split2 = 4;
+                    }
+                    else if (split2 > payloadLen - 2)
+                    {
+                        split2 = payloadLen - 2;
+                    }
+                }
+                else
+                {
+                    split2 = Math.Min(payloadLen / 2, payloadLen - 2);
+                }
+
+                int frag3PayloadLen = payloadLen - split2;
+                int frag2PayloadLen = split2 - split1;
+                int frag3TotalLen = hdrTotalLen + frag3PayloadLen;
+                int frag2TotalLen = hdrTotalLen + frag2PayloadLen;
+                int frag1TotalLen = hdrTotalLen + split1;
+
+                // Fragment 3 (split2 .. end)
+                Buffer.BlockCopy(pkt, 0, frag2Buf, 0, hdrTotalLen);
+                Buffer.BlockCopy(pkt, payloadOffset + split2, frag2Buf, hdrTotalLen, frag3PayloadLen);
+                WriteUInt16BE(frag2Buf, 2, (ushort)frag3TotalLen);
+                WriteUInt16BE(frag2Buf, 4, unchecked((ushort)(origIpId + 2)));
+                WriteUInt32BE(frag2Buf, ipHdrLen + 4, unchecked(origSeq + (uint)split2));
+                frag2Buf[10] = 0;
+                frag2Buf[11] = 0;
+                frag2Buf[ipHdrLen + 16] = 0;
+                frag2Buf[ipHdrLen + 17] = 0;
+
+                WINDIVERT_ADDRESS addr3 = addr;
+                addr3.ClearChecksumFlags();
+                NativeWinDivert.WinDivertHelperCalcChecksums(frag2Buf, (uint)frag3TotalLen, ref addr3, 0);
+                NativeWinDivert.WinDivertSend(_handle, frag2Buf, (uint)frag3TotalLen, out sentLen, ref addr3);
+
+                // Fragment 2 (split1 .. split2; clear FIN/PSH)
+                Buffer.BlockCopy(pkt, 0, frag2Buf, 0, hdrTotalLen);
+                Buffer.BlockCopy(pkt, payloadOffset + split1, frag2Buf, hdrTotalLen, frag2PayloadLen);
+                WriteUInt16BE(frag2Buf, 2, (ushort)frag2TotalLen);
+                WriteUInt16BE(frag2Buf, 4, unchecked((ushort)(origIpId + 1)));
+                WriteUInt32BE(frag2Buf, ipHdrLen + 4, unchecked(origSeq + (uint)split1));
+                frag2Buf[ipHdrLen + 13] = (byte)(frag2Buf[ipHdrLen + 13] & ~0x09);
+                frag2Buf[10] = 0;
+                frag2Buf[11] = 0;
+                frag2Buf[ipHdrLen + 16] = 0;
+                frag2Buf[ipHdrLen + 17] = 0;
+
+                WINDIVERT_ADDRESS addr2 = addr;
+                addr2.ClearChecksumFlags();
+                NativeWinDivert.WinDivertHelperCalcChecksums(frag2Buf, (uint)frag2TotalLen, ref addr2, 0);
+                NativeWinDivert.WinDivertSend(_handle, frag2Buf, (uint)frag2TotalLen, out sentLen, ref addr2);
+
+                // Fragment 1 in place (0 .. split1; clear FIN/PSH)
+                WriteUInt16BE(pkt, 2, (ushort)frag1TotalLen);
+                pkt[ipHdrLen + 13] = (byte)(pkt[ipHdrLen + 13] & ~0x09);
+                pkt[10] = 0;
+                pkt[11] = 0;
+                pkt[ipHdrLen + 16] = 0;
+                pkt[ipHdrLen + 17] = 0;
+
+                WINDIVERT_ADDRESS addr1 = addr;
+                addr1.ClearChecksumFlags();
+                NativeWinDivert.WinDivertHelperCalcChecksums(pkt, (uint)frag1TotalLen, ref addr1, 0);
+                NativeWinDivert.WinDivertSend(_handle, pkt, (uint)frag1TotalLen, out sentLen, ref addr1);
+
+                Interlocked.Increment(ref _tlsHandshakesFragmented);
+
+                if (OnLog != null)
+                {
+                    string targetLabel3 = string.IsNullOrEmpty(domain) ? "(SNI yok)" : domain;
+                    RaiseLog(string.Format(
+                        "[TLS-SNI] {0} -> 3'lü Ters Parça ({1}+{2}+{3}B) + BadSeq(TTL=128)",
+                        targetLabel3,
+                        split1,
+                        frag2PayloadLen,
+                        frag3PayloadLen));
+                }
+                return;
+            }
+
+            // Reverse Native Fragmentation: split at Mid-SNI when enabled and valid, otherwise offset 2; send Fragment 2 FIRST, Fragment 1 SECOND
+            int splitPos = 2;
+            if (isTls && _splitAtMidSni && sniOffset > 0 && sniLen > 2 && payloadLen > 4)
+            {
+                splitPos = sniOffset + (sniLen / 2);
+                int maxSplit = payloadLen - 2;
+                if (splitPos < 2)
+                {
+                    splitPos = 2;
+                }
+                else if (splitPos > maxSplit)
+                {
+                    splitPos = maxSplit;
+                }
+            }
+
+            int frag2SinglePayloadLen = payloadLen - splitPos;
+            int frag2SingleTotalLen = hdrTotalLen + frag2SinglePayloadLen;
+            int frag1SingleTotalLen = hdrTotalLen + splitPos;
+
+            // Build Fragment 2 (remaining bytes, SeqNum = origSeq + splitPos)
             Buffer.BlockCopy(pkt, 0, frag2Buf, 0, hdrTotalLen);
-            Buffer.BlockCopy(pkt, payloadOffset + 2, frag2Buf, hdrTotalLen, frag2PayloadLen);
-            WriteUInt16BE(frag2Buf, 2, (ushort)frag2TotalLen);
+            Buffer.BlockCopy(pkt, payloadOffset + splitPos, frag2Buf, hdrTotalLen, frag2SinglePayloadLen);
+            WriteUInt16BE(frag2Buf, 2, (ushort)frag2SingleTotalLen);
             WriteUInt16BE(frag2Buf, 4, unchecked((ushort)(origIpId + 1)));
-            WriteUInt32BE(frag2Buf, ipHdrLen + 4, unchecked(origSeq + 2u));
+            WriteUInt32BE(frag2Buf, ipHdrLen + 4, unchecked(origSeq + (uint)splitPos));
             frag2Buf[10] = 0;
             frag2Buf[11] = 0;
             frag2Buf[ipHdrLen + 16] = 0;
             frag2Buf[ipHdrLen + 17] = 0;
 
-            WINDIVERT_ADDRESS addr2 = addr;
-            addr2.ClearChecksumFlags();
-            NativeWinDivert.WinDivertHelperCalcChecksums(frag2Buf, (uint)frag2TotalLen, ref addr2, 0);
-            NativeWinDivert.WinDivertSend(_handle, frag2Buf, (uint)frag2TotalLen, out sentLen, ref addr2);
+            WINDIVERT_ADDRESS addr2Single = addr;
+            addr2Single.ClearChecksumFlags();
+            NativeWinDivert.WinDivertHelperCalcChecksums(frag2Buf, (uint)frag2SingleTotalLen, ref addr2Single, 0);
+            NativeWinDivert.WinDivertSend(_handle, frag2Buf, (uint)frag2SingleTotalLen, out sentLen, ref addr2Single);
 
-            // Build Fragment 1 in place (first 2 bytes, SeqNum = origSeq; clear FIN/PSH on leading slice)
-            WriteUInt16BE(pkt, 2, (ushort)frag1TotalLen);
+            // Build Fragment 1 in place (first splitPos bytes, SeqNum = origSeq; clear FIN/PSH on leading slice)
+            WriteUInt16BE(pkt, 2, (ushort)frag1SingleTotalLen);
             pkt[ipHdrLen + 13] = (byte)(pkt[ipHdrLen + 13] & ~0x09);
             pkt[10] = 0;
             pkt[11] = 0;
             pkt[ipHdrLen + 16] = 0;
             pkt[ipHdrLen + 17] = 0;
 
-            WINDIVERT_ADDRESS addr1 = addr;
-            addr1.ClearChecksumFlags();
-            NativeWinDivert.WinDivertHelperCalcChecksums(pkt, (uint)frag1TotalLen, ref addr1, 0);
-            NativeWinDivert.WinDivertSend(_handle, pkt, (uint)frag1TotalLen, out sentLen, ref addr1);
+            WINDIVERT_ADDRESS addr1Single = addr;
+            addr1Single.ClearChecksumFlags();
+            NativeWinDivert.WinDivertHelperCalcChecksums(pkt, (uint)frag1SingleTotalLen, ref addr1Single, 0);
+            NativeWinDivert.WinDivertSend(_handle, pkt, (uint)frag1SingleTotalLen, out sentLen, ref addr1Single);
 
             if (isTls)
             {
@@ -796,22 +1152,33 @@ namespace RobloxDPITurbo
             if (OnLog != null)
             {
                 string targetLabel = string.IsNullOrEmpty(domain) ? "(SNI yok)" : domain;
-                if (fakeTtlUsed > 0)
+                if (usedBadSeq)
                 {
                     RaiseLog(string.Format(
-                        "[{0}] {1} -> Ters Parça (2+{2}B) + Sahte (TTL={3})",
+                        "[{0}] {1} -> Ters Parça ({2}+{3}B) + BadSeq(TTL=128)",
                         isTls ? "TLS-SNI" : "HTTP",
                         targetLabel,
-                        frag2PayloadLen,
+                        splitPos,
+                        frag2SinglePayloadLen));
+                }
+                else if (fakeTtlUsed > 0)
+                {
+                    RaiseLog(string.Format(
+                        "[{0}] {1} -> Ters Parça ({2}+{3}B) + Sahte (TTL={4})",
+                        isTls ? "TLS-SNI" : "HTTP",
+                        targetLabel,
+                        splitPos,
+                        frag2SinglePayloadLen,
                         fakeTtlUsed));
                 }
                 else
                 {
                     RaiseLog(string.Format(
-                        "[{0}] {1} -> Ters Parça (2+{2}B)",
+                        "[{0}] {1} -> Ters Parça ({2}+{3}B)",
                         isTls ? "TLS-SNI" : "HTTP",
                         targetLabel,
-                        frag2PayloadLen));
+                        splitPos,
+                        frag2SinglePayloadLen));
                 }
             }
         }
@@ -823,6 +1190,7 @@ namespace RobloxDPITurbo
             int tcpHdrLen,
             bool isTls,
             byte fakeTtl,
+            bool useBadSeq,
             ref WINDIVERT_ADDRESS origAddr)
         {
             byte[] payload = isTls ? FakeTlsPayload : FakeHttpPayload;
@@ -839,6 +1207,11 @@ namespace RobloxDPITurbo
             ushort origIpId = ReadUInt16BE(origPkt, 4);
             WriteUInt16BE(fakeBuf, 2, (ushort)totalLen);
             WriteUInt16BE(fakeBuf, 4, unchecked((ushort)(origIpId - 1)));
+            if (useBadSeq)
+            {
+                uint origSeq = ReadUInt32BE(origPkt, ipHdrLen + 4);
+                WriteUInt32BE(fakeBuf, ipHdrLen + 4, unchecked(origSeq - 10000u));
+            }
             fakeBuf[8] = fakeTtl;
             fakeBuf[10] = 0;
             fakeBuf[11] = 0;
@@ -917,7 +1290,23 @@ namespace RobloxDPITurbo
             return (byte)fakeTtl;
         }
 
-        private static string BuildFilterString(string dnsIpv4, ushort dnsPort, out string error)
+        internal static string BuildFilterString(
+            string dnsIpv4,
+            ushort dnsPort,
+            bool blockIpv6Dns,
+            bool enableDiscordRtcFix,
+            out string error)
+        {
+            return BuildFilterString(dnsIpv4, dnsPort, blockIpv6Dns, enableDiscordRtcFix, true, out error);
+        }
+
+        internal static string BuildFilterString(
+            string dnsIpv4,
+            ushort dnsPort,
+            bool blockIpv6Dns,
+            bool enableDiscordRtcFix,
+            bool blockQuicInitial,
+            out string error)
         {
             error = null;
             if (string.IsNullOrEmpty(dnsIpv4))
@@ -954,21 +1343,34 @@ namespace RobloxDPITurbo
                 "(ip.SrcAddr < 172.16.0.0 or ip.SrcAddr > 172.31.255.255) and " +
                 "(ip.SrcAddr < 169.254.0.0 or ip.SrcAddr > 169.254.255.255)";
 
-            string filter = string.Format(
-                "!impostor and !loopback and ip and (" +
+            string ipv4Rules = string.Format(
                 "(outbound and tcp and (tcp.DstPort == 80 or tcp.DstPort == 443) and tcp.Ack and tcp.PayloadLength > 0 and " +
                 "(tcp.PayloadLength < 1200 or (tcp.PayloadLength >= 6 and tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 and tcp.Payload[5] == 0x01)) and {0}) or " +
                 "(inbound and tcp and {1} and (((tcp.SrcPort == 80 or tcp.SrcPort == 443) and tcp.Syn and tcp.Ack) or " +
                 "(tcp.SrcPort == 80 and tcp.Ack and tcp.PayloadLength > 0 and tcp.PayloadLength < 1200 and ip.Id >= 0 and ip.Id <= 15))) or " +
                 "(outbound and udp and udp.DstPort == 53) or " +
-                "(inbound and udp and udp.SrcPort == {2} and ip.SrcAddr == {3})" +
-                ")",
+                "(inbound and udp and udp.SrcPort == {2} and ip.SrcAddr == {3})",
                 privateDstExclusion,
                 privateSrcExclusion,
                 dnsPort,
                 canonicalDns);
 
-            return filter;
+            if (enableDiscordRtcFix)
+            {
+                ipv4Rules += " or (outbound and udp and udp.DstPort >= 50000 and udp.PayloadLength == 74)";
+            }
+
+            if (blockQuicInitial)
+            {
+                ipv4Rules += " or (outbound and udp and udp.DstPort == 443 and udp.PayloadLength >= 1200)";
+            }
+
+            if (blockIpv6Dns)
+            {
+                return "!impostor and !loopback and ((ip and (" + ipv4Rules + ")) or (ipv6 and outbound and udp and udp.DstPort == 53))";
+            }
+
+            return "!impostor and !loopback and ip and (" + ipv4Rules + ")";
         }
 
         private static bool IsTlsClientHello(byte[] pkt, int offset, int len)
@@ -1043,6 +1445,26 @@ namespace RobloxDPITurbo
 
         internal static string TryExtractTlsSni(byte[] pkt, int payloadOffset, int payloadLen)
         {
+            int sniOffset;
+            int sniLen;
+            return TryExtractTlsSniWithOffset(pkt, payloadOffset, payloadLen, out sniOffset, out sniLen);
+        }
+
+        internal static string TryExtractTlsSniWithOffset(
+            byte[] pkt,
+            int payloadOffset,
+            int payloadLen,
+            out int sniOffset,
+            out int sniLen)
+        {
+            sniOffset = 0;
+            sniLen = 0;
+
+            if (pkt == null || payloadOffset < 0 || payloadLen < 6 || payloadOffset + payloadLen > pkt.Length)
+            {
+                return null;
+            }
+
             if (!IsTlsClientHello(pkt, payloadOffset, payloadLen))
             {
                 return null;
@@ -1141,6 +1563,8 @@ namespace RobloxDPITurbo
 
                         if (nameType == 0x00 && nameLen > 0 && nameLen <= 255)
                         {
+                            sniOffset = sniPos - payloadOffset;
+                            sniLen = nameLen;
                             return Encoding.ASCII.GetString(pkt, sniPos, nameLen).Trim().ToLowerInvariant();
                         }
 
@@ -1532,6 +1956,480 @@ namespace RobloxDPITurbo
             buf[offset + 1] = (byte)((value >> 16) & 0xFF);
             buf[offset + 2] = (byte)((value >> 8) & 0xFF);
             buf[offset + 3] = (byte)(value & 0xFF);
+        }
+
+        internal static bool IsQuicInitialPacket(byte[] pkt, int udpPayloadOffset, int udpPayloadLen)
+        {
+            if (pkt == null || udpPayloadOffset < 0 || udpPayloadLen < 1200 || udpPayloadOffset + udpPayloadLen > pkt.Length)
+            {
+                return false;
+            }
+
+            byte firstByte = pkt[udpPayloadOffset];
+            byte headerType = (byte)(firstByte & 0xF0);
+            uint quicVersion = ReadUInt32BE(pkt, udpPayloadOffset + 1);
+            if (headerType == 0xC0 && (quicVersion == 0x00000001u || quicVersion == 0x6b3343cfu))
+            {
+                return true;
+            }
+            if (headerType == 0xD0 && quicVersion == 0x6b3343cfu)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        internal static void TamperHttpHostInPlace(byte[] pkt, int payloadOffset, int payloadLen)
+        {
+            if (pkt == null || payloadOffset < 0 || payloadLen <= 6 || payloadOffset + payloadLen > pkt.Length)
+            {
+                return;
+            }
+
+            int end = payloadOffset + payloadLen;
+            int pos = payloadOffset;
+
+            // Skip request line
+            while (pos < end && pkt[pos] != (byte)'\n')
+            {
+                pos++;
+            }
+            if (pos < end)
+            {
+                pos++;
+            }
+
+            while (pos < end)
+            {
+                int lineStart = pos;
+                int lineEnd = pos;
+                while (lineEnd < end && pkt[lineEnd] != (byte)'\r' && pkt[lineEnd] != (byte)'\n')
+                {
+                    lineEnd++;
+                }
+
+                int lineLen = lineEnd - lineStart;
+                if (lineLen == 0)
+                {
+                    break;
+                }
+
+                if (lineLen > 5 &&
+                    (pkt[lineStart] | 0x20) == 'h' &&
+                    (pkt[lineStart + 1] | 0x20) == 'o' &&
+                    (pkt[lineStart + 2] | 0x20) == 's' &&
+                    (pkt[lineStart + 3] | 0x20) == 't' &&
+                    pkt[lineStart + 4] == (byte)':')
+                {
+                    // Equal-length header name tampering: "Host:" -> "hoSt:"
+                    pkt[lineStart] = (byte)'h';
+                    pkt[lineStart + 1] = (byte)'o';
+                    pkt[lineStart + 2] = (byte)'S';
+                    pkt[lineStart + 3] = (byte)'t';
+                    pkt[lineStart + 4] = (byte)':';
+
+                    int valStart = lineStart + 5;
+                    while (valStart < lineEnd && (pkt[valStart] == (byte)' ' || pkt[valStart] == (byte)'\t'))
+                    {
+                        valStart++;
+                    }
+
+                    int valEnd = lineEnd;
+                    while (valEnd > valStart && (pkt[valEnd - 1] == (byte)' ' || pkt[valEnd - 1] == (byte)'\t'))
+                    {
+                        valEnd--;
+                    }
+
+                    if (valStart < valEnd && pkt[valStart] != (byte)'[')
+                    {
+                        for (int c = valStart; c < valEnd; c++)
+                        {
+                            if (pkt[c] == (byte)':')
+                            {
+                                valEnd = c;
+                                break;
+                            }
+                        }
+                    }
+
+                    int letterIdx = 0;
+                    for (int idx = valStart; idx < valEnd; idx++)
+                    {
+                        byte b = pkt[idx];
+                        bool isLower = b >= (byte)'a' && b <= (byte)'z';
+                        bool isUpper = b >= (byte)'A' && b <= (byte)'Z';
+                        if (!isLower && !isUpper)
+                        {
+                            continue;
+                        }
+
+                        if ((letterIdx & 1) == 0)
+                        {
+                            pkt[idx] = (byte)(b | 0x20);
+                        }
+                        else
+                        {
+                            pkt[idx] = (byte)(b & ~0x20);
+                        }
+                        letterIdx++;
+                    }
+                    return;
+                }
+
+                pos = lineEnd;
+                while (pos < end && (pkt[pos] == (byte)'\r' || pkt[pos] == (byte)'\n'))
+                {
+                    pos++;
+                }
+            }
+        }
+
+        private void QueueDohResolution(
+            byte[] dnsQueryCopy,
+            uint origSrcIp,
+            uint origDstIp,
+            ushort origSrcPort,
+            ushort origIpId,
+            WINDIVERT_ADDRESS capturedAddr)
+        {
+            if (_stopRequested || !_isRunning)
+            {
+                return;
+            }
+
+            if (Interlocked.Increment(ref _dohInFlight) > 64)
+            {
+                Interlocked.Decrement(ref _dohInFlight);
+                return;
+            }
+
+            try
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try
+                    {
+                        ResolveAndInjectDohReply(dnsQueryCopy, origSrcIp, origDstIp, origSrcPort, origIpId, capturedAddr);
+                    }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _dohInFlight);
+                    }
+                });
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _dohInFlight);
+            }
+        }
+
+        private void ResolveAndInjectDohReply(
+            byte[] dnsQueryCopy,
+            uint origSrcIp,
+            uint origDstIp,
+            ushort origSrcPort,
+            ushort origIpId,
+            WINDIVERT_ADDRESS capturedAddr)
+        {
+            if (_stopRequested || !_isRunning || dnsQueryCopy == null || dnsQueryCopy.Length < 12)
+            {
+                return;
+            }
+
+            string cacheKey = BuildDnsCacheKey(dnsQueryCopy);
+            byte[] responseBytes = null;
+
+            if (cacheKey != null)
+            {
+                CachedDns cached;
+                if (_dohCache.TryGetValue(cacheKey, out cached))
+                {
+                    if (DateTime.UtcNow < cached.ExpiresUtc)
+                    {
+                        responseBytes = cached.ResponseBytes;
+                    }
+                    else
+                    {
+                        CachedDns removed;
+                        _dohCache.TryRemove(cacheKey, out removed);
+                    }
+                }
+            }
+
+            if (responseBytes == null)
+            {
+                responseBytes = QueryDohBytes(_dohEndpointUrl, dnsQueryCopy);
+                if (responseBytes == null || responseBytes.Length < 12)
+                {
+                    return;
+                }
+
+                if (cacheKey != null && (responseBytes[3] & 0x0F) == 0)
+                {
+                    if (_dohCache.Count >= 2048)
+                    {
+                        _dohCache.Clear();
+                    }
+                    int ttlSec = ExtractMinDnsTtlSeconds(responseBytes);
+                    _dohCache[cacheKey] = new CachedDns(responseBytes, DateTime.UtcNow.AddSeconds(ttlSec));
+                }
+            }
+
+            if (_stopRequested || !_isRunning || 28 + responseBytes.Length > 65535)
+            {
+                return;
+            }
+
+            int replyTotalLen = 28 + responseBytes.Length;
+            byte[] replyPkt = new byte[replyTotalLen];
+
+            // IPv4 header (20 bytes)
+            replyPkt[0] = 0x45;
+            replyPkt[1] = 0x00;
+            WriteUInt16BE(replyPkt, 2, (ushort)replyTotalLen);
+            WriteUInt16BE(replyPkt, 4, unchecked((ushort)(origIpId + 1)));
+            replyPkt[6] = 0x40;
+            replyPkt[7] = 0x00;
+            replyPkt[8] = 64;
+            replyPkt[9] = 17;
+            replyPkt[10] = 0;
+            replyPkt[11] = 0;
+            WriteUInt32BE(replyPkt, 12, origDstIp);
+            WriteUInt32BE(replyPkt, 16, origSrcIp);
+
+            // UDP header (8 bytes)
+            WriteUInt16BE(replyPkt, 20, 53);
+            WriteUInt16BE(replyPkt, 22, origSrcPort);
+            WriteUInt16BE(replyPkt, 24, (ushort)(8 + responseBytes.Length));
+            replyPkt[26] = 0;
+            replyPkt[27] = 0;
+
+            // DNS payload with incoming query Transaction ID
+            Buffer.BlockCopy(responseBytes, 0, replyPkt, 28, responseBytes.Length);
+            replyPkt[28] = dnsQueryCopy[0];
+            replyPkt[29] = dnsQueryCopy[1];
+
+            WINDIVERT_ADDRESS replyAddr = capturedAddr;
+            replyAddr.IsOutbound = false;
+            replyAddr.IsImpostor = true;
+            replyAddr.ClearChecksumFlags();
+            NativeWinDivert.WinDivertHelperCalcChecksums(replyPkt, (uint)replyTotalLen, ref replyAddr, 0);
+
+            lock (_dohSendLock)
+            {
+                IntPtr h = _handle;
+                if (_stopRequested || !_isRunning || h == IntPtr.Zero || h == NativeWinDivert.INVALID_HANDLE_VALUE)
+                {
+                    return;
+                }
+
+                uint sentLen;
+                if (NativeWinDivert.WinDivertSend(h, replyPkt, (uint)replyTotalLen, out sentLen, ref replyAddr))
+                {
+                    Interlocked.Increment(ref _dnsQueriesRedirected);
+                }
+            }
+        }
+
+        private static byte[] QueryDohBytes(string endpointUrl, byte[] dnsQueryBytes)
+        {
+            if (string.IsNullOrEmpty(endpointUrl) || dnsQueryBytes == null || dnsQueryBytes.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                try
+                {
+                    ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
+                }
+                catch
+                {
+                }
+
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(endpointUrl);
+                req.Method = "POST";
+                req.ContentType = "application/dns-message";
+                req.Accept = "application/dns-message";
+                req.Timeout = 2500;
+                req.ReadWriteTimeout = 2500;
+                req.KeepAlive = true;
+                req.ContentLength = dnsQueryBytes.Length;
+
+                using (Stream reqStream = req.GetRequestStream())
+                {
+                    reqStream.Write(dnsQueryBytes, 0, dnsQueryBytes.Length);
+                }
+
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if (resp.StatusCode != HttpStatusCode.OK)
+                    {
+                        return null;
+                    }
+
+                    using (Stream respStream = resp.GetResponseStream())
+                    {
+                        if (respStream == null)
+                        {
+                            return null;
+                        }
+
+                        using (MemoryStream ms = new MemoryStream())
+                        {
+                            byte[] buf = new byte[1024];
+                            int n;
+                            while ((n = respStream.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                if (ms.Length + n > 65500)
+                                {
+                                    return null;
+                                }
+                                ms.Write(buf, 0, n);
+                            }
+                            return ms.ToArray();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal static string BuildDnsCacheKey(byte[] query)
+        {
+            if (query == null || query.Length < 17)
+            {
+                return null;
+            }
+
+            if (ReadUInt16BE(query, 4) != 1)
+            {
+                return null;
+            }
+
+            int pos = 12;
+            while (pos < query.Length)
+            {
+                byte labelLen = query[pos];
+                if (labelLen == 0)
+                {
+                    pos++;
+                    break;
+                }
+                if ((labelLen & 0xC0) != 0)
+                {
+                    return null;
+                }
+                pos += 1 + labelLen;
+            }
+
+            if (pos + 4 > query.Length)
+            {
+                return null;
+            }
+
+            int qSectionLen = (pos + 4) - 12;
+            return Convert.ToBase64String(query, 12, qSectionLen);
+        }
+
+        private static bool SkipDnsName(byte[] buf, ref int pos, int end)
+        {
+            int steps = 0;
+            while (pos < end && steps < 128)
+            {
+                steps++;
+                byte b = buf[pos];
+                if (b == 0)
+                {
+                    pos++;
+                    return true;
+                }
+                if ((b & 0xC0) == 0xC0)
+                {
+                    if (pos + 2 > end)
+                    {
+                        return false;
+                    }
+                    pos += 2;
+                    return true;
+                }
+                if ((b & 0xC0) != 0)
+                {
+                    return false;
+                }
+                pos += 1 + b;
+            }
+            return false;
+        }
+
+        internal static int ExtractMinDnsTtlSeconds(byte[] resp)
+        {
+            if (resp == null || resp.Length < 12)
+            {
+                return 60;
+            }
+
+            int qdCount = ReadUInt16BE(resp, 4);
+            int anCount = ReadUInt16BE(resp, 6);
+            if (anCount <= 0)
+            {
+                return 60;
+            }
+
+            int pos = 12;
+            int end = resp.Length;
+            for (int i = 0; i < qdCount; i++)
+            {
+                if (!SkipDnsName(resp, ref pos, end) || pos + 4 > end)
+                {
+                    return 60;
+                }
+                pos += 4;
+            }
+
+            uint minTtl = uint.MaxValue;
+            bool found = false;
+            for (int i = 0; i < anCount; i++)
+            {
+                if (!SkipDnsName(resp, ref pos, end) || pos + 10 > end)
+                {
+                    break;
+                }
+                uint ttl = ReadUInt32BE(resp, pos + 4);
+                ushort rdLen = ReadUInt16BE(resp, pos + 8);
+                pos += 10;
+                if (pos + rdLen > end)
+                {
+                    break;
+                }
+                if (ttl < minTtl)
+                {
+                    minTtl = ttl;
+                }
+                found = true;
+                pos += rdLen;
+            }
+
+            if (!found)
+            {
+                return 60;
+            }
+            if (minTtl < 15u)
+            {
+                return 15;
+            }
+            if (minTtl > 300u)
+            {
+                return 300;
+            }
+            return (int)minTtl;
         }
 
         private void RaiseLog(string message)

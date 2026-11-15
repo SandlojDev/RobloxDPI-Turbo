@@ -20,12 +20,35 @@ namespace RobloxDPITurbo
         private static readonly Color EmeraldDark = Color.FromArgb(5, 150, 105);   // #059669
         private static readonly Color BoltTop = Color.FromArgb(236, 253, 245);     // #ECFDF5
 
+        private static readonly Color StandbySlateTop = Color.FromArgb(51, 65, 85);    // #334155
+        private static readonly Color StandbySlateBottom = Color.FromArgb(30, 41, 59); // #1E293B
+        private static readonly Color AmberMain = Color.FromArgb(217, 119, 6);         // #D97706
+        private static readonly Color AmberLight = Color.FromArgb(245, 158, 11);       // #F59E0B
+        private static readonly Color AmberDark = Color.FromArgb(180, 83, 9);          // #B45309
+        private static readonly Color StandbyBoltTop = Color.FromArgb(254, 243, 199);  // #FEF3C7
+
         public static Bitmap CreateShieldBitmap(int size)
+        {
+            return CreateShieldBitmapInternal(size, true);
+        }
+
+        private static Bitmap CreateShieldBitmapInternal(int size, bool isRunning)
         {
             if (size < 16)
             {
                 size = 16;
             }
+
+            Color bgTop = isRunning ? SlateTop : StandbySlateTop;
+            Color bgBottom = isRunning ? SlateBottom : StandbySlateBottom;
+            Color glowColor = isRunning
+                ? Color.FromArgb(38, 16, 185, 129)
+                : Color.FromArgb(30, 245, 158, 11);
+            Color borderTop = isRunning ? EmeraldLight : AmberLight;
+            Color borderBottom = isRunning ? EmeraldDark : AmberDark;
+            Color boltTopColor = isRunning ? BoltTop : StandbyBoltTop;
+            Color boltBottomColor = isRunning ? EmeraldMain : AmberMain;
+            Color boltOutlineColor = isRunning ? EmeraldLight : AmberLight;
 
             Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using (Graphics g = Graphics.FromImage(bmp))
@@ -42,14 +65,14 @@ namespace RobloxDPITurbo
                 using (LinearGradientBrush bgBrush = new LinearGradientBrush(
                     new PointF(50.0f * s, 6.0f * s),
                     new PointF(50.0f * s, 94.0f * s),
-                    SlateTop,
-                    SlateBottom))
+                    bgTop,
+                    bgBottom))
                 {
                     g.FillPath(bgBrush, shieldPath);
 
-                    // Subtle emerald inner wash
+                    // Subtle inner wash
                     using (GraphicsPath innerShield = BuildShieldPath(s, 7.0f))
-                    using (SolidBrush innerGlow = new SolidBrush(Color.FromArgb(38, 16, 185, 129)))
+                    using (SolidBrush innerGlow = new SolidBrush(glowColor))
                     {
                         g.FillPath(innerGlow, innerShield);
                     }
@@ -59,8 +82,8 @@ namespace RobloxDPITurbo
                     using (LinearGradientBrush borderBrush = new LinearGradientBrush(
                         new PointF(50.0f * s, 6.0f * s),
                         new PointF(50.0f * s, 94.0f * s),
-                        EmeraldLight,
-                        EmeraldDark))
+                        borderTop,
+                        borderBottom))
                     using (Pen borderPen = new Pen(borderBrush, penWidth))
                     {
                         borderPen.LineJoin = LineJoin.Round;
@@ -85,14 +108,14 @@ namespace RobloxDPITurbo
                     using (LinearGradientBrush boltBrush = new LinearGradientBrush(
                         new PointF(50.0f * s, 21.0f * s),
                         new PointF(50.0f * s, 79.0f * s),
-                        BoltTop,
-                        EmeraldMain))
+                        boltTopColor,
+                        boltBottomColor))
                     {
                         g.FillPath(boltBrush, boltPath);
                     }
 
                     float boltOutline = Math.Max(0.8f, 1.8f * s);
-                    using (Pen boltPen = new Pen(EmeraldLight, boltOutline))
+                    using (Pen boltPen = new Pen(boltOutlineColor, boltOutline))
                     {
                         boltPen.LineJoin = LineJoin.Round;
                         g.DrawPath(boltPen, boltPath);
@@ -138,7 +161,12 @@ namespace RobloxDPITurbo
 
         public static Icon CreateShieldIcon()
         {
-            using (Bitmap bmp = CreateShieldBitmap(64))
+            return CreateStatusShieldIcon(true);
+        }
+
+        public static Icon CreateStatusShieldIcon(bool isRunning)
+        {
+            using (Bitmap bmp = CreateShieldBitmapInternal(64, isRunning))
             {
                 IntPtr hIcon = bmp.GetHicon();
                 try

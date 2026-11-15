@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>RobloxDPI-Turbo — Sıfır Donma & Düşük Ping Native WinDivert Aracı</title>
+  <title>RobloxDPI-Turbo v1.1.0 — Sıfır Donma &amp; Düşük Ping Native WinDivert Aracı</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -25,7 +25,7 @@
       min-height: 100vh;
     }
     .container {
-      max-width: 1040px;
+      max-width: 1080px;
       margin: 0 auto;
       padding: 48px 20px 64px;
     }
@@ -53,8 +53,8 @@
     }
     .subtitle {
       color: var(--muted);
-      font-size: 1.1rem;
-      max-width: 680px;
+      font-size: 1.08rem;
+      max-width: 760px;
       margin: 0 auto 28px;
     }
     .cta-group {
@@ -103,6 +103,11 @@
       border: 1px solid var(--border);
       border-radius: 14px;
       padding: 22px;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .card:hover {
+      border-color: rgba(16, 185, 129, 0.45);
+      transform: translateY(-2px);
     }
     .card h3 {
       font-size: 16px;
@@ -178,14 +183,14 @@
 <body>
   <div class="container">
     <section class="hero">
-      <div class="badge">Windows 10 / 11 (x64) • WinDivert 2.2 In-Process</div>
+      <div class="badge">v1.1.0 • Windows 10 / 11 (x64) • WinDivert 2.2 In-Process</div>
       <h1>RobloxDPI-Turbo</h1>
       <p class="subtitle">
-        Roblox ve Discord için sıfır takılma (Anti-Stutter), düşük pingli Cloudflare 6 ms CDN yönlendirmesi ve canlı telemetri sunan tek parçalı native masaüstü uygulaması.
+        Roblox ve Discord için Mid-SNI / 3'lü parçalama, <code>Superonline BadSeq</code> modu, dahili şifreli DoH proxy, QUIC hızlı TCP geçişi, Discord Ses (<code>RTC Connecting</code>) UDP desync ve canlı oyun sunucusu bölge takibi sunan native masaüstü uygulaması.
       </p>
       <div class="cta-group">
-        <a class="btn btn-primary" href="https://github.com/SandL0J/RobloxDPI-Turbo/releases/latest/download/RobloxDPI-Turbo-v1.0.0-win64.zip">
-          ⬇️ Hemen İndir (v1.0.0 ZIP)
+        <a class="btn btn-primary" href="https://github.com/SandL0J/RobloxDPI-Turbo/releases/latest/download/RobloxDPI-Turbo-v1.1.0-win64.zip">
+          ⬇️ Hemen İndir (v1.1.0 ZIP)
         </a>
         <a class="btn btn-secondary" href="https://github.com/SandL0J/RobloxDPI-Turbo">
           GitHub Deposunu İncele
@@ -194,22 +199,55 @@
       <p class="meta-note">Windows 10 (1809–22H2) ve Windows 11 x64 uyumlu • Ek kurulum / runtime gerektirmez • Yönetici (UAC) izni otomatik istenir</p>
     </section>
 
+    <h2 class="section-title">v1.1.0 Öne Çıkan Özellikler</h2>
     <div class="grid">
       <div class="card">
-        <h3>⚡ Sıfır Donma (Anti-Stutter)</h3>
-        <p>Donanımsal Checksum Offload çakışmalarını önleyen geçerli checksum'lı Auto-TTL + Ters Parçalama ve yüksek öncelikli zero-allocation paket döngüsü.</p>
+        <h3>🔥 Superonline BadSeq &amp; 3'lü Parça</h3>
+        <p><code>SeqNum - 10000</code> sahte paketi, 3'lü ters TLS parçalama ve eşit bayt uzunluklu HTTP <code>Host</code> dönüşümüyle agresif ISS DPI engellerini aşar.</p>
       </div>
       <div class="card">
-        <h3>🌐 Hızlı İstanbul CDN &amp; Port 5353</h3>
-        <p>Cloudflare <code>1.1.1.1</code>, Quad9 <code>9.9.9.9</code> veya port-53 engelli hatlar için <code>AdGuard 5353</code> yönlendirmesi ve 25 alan adı ön-ısıtma.</p>
+        <h3>✂️ Mid-SNI &amp; Anti-Stutter</h3>
+        <p>TLS paketlerini doğrudan SNI alan adı ortasından zero-allocation böler; geçerli checksum ile oyun içi TCP donmalarını önler.</p>
       </div>
       <div class="card">
-        <h3>📊 Canlı Telemetri & Hız Testi</h3>
-        <p>Canlı CDN ping, parçalanan TLS (SNI), yönlendirilen DNS sayaçları ve dahili 6 profilli DNS/CDN hız karşılaştırma tablosu.</p>
+        <h3>🔐 Dahili Şifreli DoH Proxy</h3>
+        <p>Port 53 soketi açmadan giden DNS sorgularını şifreli Cloudflare veya Quad9 HTTPS DoH sunucularına iletip yanıtı enjekte eder.</p>
       </div>
       <div class="card">
-        <h3>🛡️ Sistem Tepsisi & Otomatik Başlat</h3>
-        <p>Kapatınca tepsiye küçülme, tek tıkla Windows açılış görevi (<code>--autostart</code>) ve dahili alan adı listesi editörü.</p>
+        <h3>⚡ QUIC Hızlı TCP Geçişi</h3>
+        <p>UDP 443 QUIC Initial paketlerini düşürerek tarayıcıların ve Discord'un beklemeden anında TCP/TLS 443'e geçmesini sağlar.</p>
+      </div>
+      <div class="card">
+        <h3>🎙️ Discord Ses (RTC) Desync</h3>
+        <p>50000+ UDP portlarındaki 74 baytlık Discord IP Discovery paketlerine düşük TTL'li desync uygulayarak <code>RTC Connecting</code> sorununu çözer.</p>
+      </div>
+      <div class="card">
+        <h3>🔒 IPv6 DNS &amp; Özel IP:Port</h3>
+        <p>Giden IPv6 UDP/53 DNS sızıntılarını çekirdekte engeller; Cloudflare, Quad9, AdGuard, <code>OpenDNS 5353</code> ve <code>Özel DNS</code> sunar.</p>
+      </div>
+      <div class="card">
+        <h3>🔍 Oto-Bypass ISS Tarayıcı</h3>
+        <p>Tüm profilleri canlı <code>roblox.com</code>, <code>tr.rbxcdn.com</code> ve <code>discord.com</code> testleriyle sınayıp hattınıza en uygun modu seçer.</p>
+      </div>
+      <div class="card">
+        <h3>🛰️ Canlı Sunucu &amp; KB/s Telemetri</h3>
+        <p>Roblox UDMUX oyun sunucusu bölgesini (Frankfurt, Amsterdam, Londra vb.), anlık <code>KB/s</code>, <code>pkt/s</code> ve <code>Ping + Jitter</code> gösterir.</p>
+      </div>
+      <div class="card">
+        <h3>🌍 1-Click Tanı &amp; Bölge Ping</h3>
+        <p>İstanbul CDN, Frankfurt, Amsterdam, Londra ve Discord gecikmelerini ölçer; WinDivert, çakışma, HTTPS ve DoH tanısı yapar.</p>
+      </div>
+      <div class="card">
+        <h3>🛠️ Oto-Optimize &amp; İnce Ayar</h3>
+        <p>En hızlı DNS'i otomatik seçer; geri alınabilir <code>TcpAckFrequency</code> / <code>NetworkThrottlingIndex</code> ince ayarı ve Defender rehberi sunar.</p>
+      </div>
+      <div class="card">
+        <h3>🎮 Oyun Modu &amp; Ctrl+Shift+D</h3>
+        <p>Roblox açılınca motoru otomatik başlatır; küresel <code>Ctrl+Shift+D</code> kısayolu ve duruma göre renklenen tepsi ikonu sunar.</p>
+      </div>
+      <div class="card">
+        <h3>📦 Paketler, Dışa Aktarma &amp; SHA-256</h3>
+        <p>Hazır alan adı paketleri, taşınabilir <code>settings.json</code>, profil/rapor dışa aktarma, güncelleme kontrolü ve SHA-256 bütünlük doğrulaması.</p>
       </div>
     </div>
 
@@ -218,7 +256,7 @@
       <div class="card">
         <div class="step-num">1</div>
         <h3>İndir ve Klasöre Çıkar</h3>
-        <p>Yukarıdaki <strong>Hemen İndir</strong> düğmesinden <code>RobloxDPI-Turbo-v1.0.0-win64.zip</code> arşivini indirip masaüstünde bir klasöre çıkarın.</p>
+        <p>Yukarıdaki <strong>Hemen İndir</strong> düğmesinden <code>RobloxDPI-Turbo-v1.1.0-win64.zip</code> arşivini indirip yeni bir klasöre çıkarın.</p>
       </div>
       <div class="card">
         <div class="step-num">2</div>
@@ -227,12 +265,12 @@
       </div>
       <div class="card">
         <div class="step-num">3</div>
-        <h3>Motoru Başlat</h3>
-        <p><strong>Sıfır Donma Modu [Auto-TTL]</strong> ve <strong>Cloudflare (1.1.1.1)</strong> seçiliyken <code>MOTORU BAŞLAT</code> düğmesine basın.</p>
+        <h3>Oto-Bypass / Oto-Optimize &amp; Başlat</h3>
+        <p>İsterseniz <code>🔍 Oto-Bypass Tarayıcı</code> veya <code>⚡ Oto-Optimize</code> ile en uygun ayarı bulun; <code>MOTORU BAŞLAT</code> veya <code>Ctrl+Shift+D</code> ile çalıştırın.</p>
       </div>
     </div>
 
-    <h2 class="section-title">Çalışma Profilleri</h2>
+    <h2 class="section-title">5 Çalışma Profili</h2>
     <table>
       <thead>
         <tr>
@@ -244,23 +282,28 @@
       <tbody>
         <tr>
           <td><strong>Sıfır Donma Modu [Auto-TTL]</strong></td>
-          <td>Dinamik Auto-TTL sahte paketi (geçerli checksum) + 2 bayt ters parçalama</td>
+          <td>Dinamik Auto-TTL sahte paketi (geçerli checksum) + Mid-SNI ters parçalama</td>
           <td>Günlük Roblox ve Discord kullanımı için varsayılan en akıcı mod</td>
         </tr>
         <tr>
           <td><strong>Saf Parçalama Modu</strong></td>
-          <td>Sahte paket olmadan yalnızca 2 bayt ters parçalama + pasif DPI engelleme</td>
+          <td>Sahte paket olmadan yalnızca Mid-SNI / ters parçalama + pasif DPI engelleme</td>
           <td>Sahte pakete hassas ağ kartları / modemler için</td>
         </tr>
         <tr>
           <td><strong>Klasik Mod [TTL=5]</strong></td>
-          <td>Sabit TTL=5 geçerli checksum'lı sahte paket + ters parçalama</td>
+          <td>Sabit TTL=5 geçerli checksum'lı sahte paket + Mid-SNI ters parçalama</td>
           <td>Geleneksel TTL=5 gerektiren ISS hatları için</td>
         </tr>
         <tr>
           <td><strong>Sadece Roblox &amp; Discord Filtreli</strong></td>
           <td>Yalnızca <code>lists/roblox_discord_only.txt</code> alan adlarında devreye girer</td>
           <td>Diğer oyunlara ve sitelere hiç dokunulmaması istendiğinde</td>
+        </tr>
+        <tr>
+          <td><strong>Superonline / Agresif Mod [BadSeq + 3'lü Parça]</strong></td>
+          <td><code>BadSeq</code> (<code>SeqNum - 10000</code>) sahte paketi + 3'lü ters TLS parçalama + eşit uzunluklu HTTP <code>Host</code> değişimi</td>
+          <td>Low-TTL'ye takılan agresif / hat içi ISS DPI sistemleri için</td>
         </tr>
       </tbody>
     </table>
