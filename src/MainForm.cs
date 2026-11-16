@@ -267,6 +267,7 @@ namespace RobloxDPITurbo
         private Button _btnReloadList;
         private Button _btnPresetRobloxDiscord;
         private Button _btnPresetRobloxOnly;
+        private Button _btnPresetDiscordOnly;
         private Button _btnPresetTurkiyeGenel;
 
         // Tab 4: Diagnostics, Strategy Finder & Region Ping
@@ -1193,6 +1194,7 @@ namespace RobloxDPITurbo
             _toolTip.SetToolTip(_btnReloadList, "Diskteki kayıtlı alan adı listesini editöre yeniden yükler.");
             _toolTip.SetToolTip(_btnPresetRobloxDiscord, "Sadece Roblox ve Discord alan adlarını editöre yükler (en hafif liste).");
             _toolTip.SetToolTip(_btnPresetRobloxOnly, "Yalnızca Roblox alan adlarını editöre yükler.");
+            _toolTip.SetToolTip(_btnPresetDiscordOnly, "Yalnızca Discord alan adlarını editöre yükler.");
             _toolTip.SetToolTip(_btnPresetTurkiyeGenel, "Roblox, Discord ve Türkiye'de sık engellenen ek siteleri editöre yükler.");
 
             // Tab 4 controls
@@ -1476,9 +1478,13 @@ namespace RobloxDPITurbo
             _btnPresetRobloxOnly.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
             _btnPresetRobloxOnly.Location = new Point(_btnPresetRobloxDiscord.Right + Dpi(6), Dpi(35));
 
+            _btnPresetDiscordOnly = CreateActionButton("Sadece Discord", ThemeHover, 112, 28);
+            _btnPresetDiscordOnly.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            _btnPresetDiscordOnly.Location = new Point(_btnPresetRobloxOnly.Right + Dpi(6), Dpi(35));
+
             _btnPresetTurkiyeGenel = CreateActionButton("Türkiye Genel", ThemeHover, 110, 28);
             _btnPresetTurkiyeGenel.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
-            _btnPresetTurkiyeGenel.Location = new Point(_btnPresetRobloxOnly.Right + Dpi(6), Dpi(35));
+            _btnPresetTurkiyeGenel.Location = new Point(_btnPresetDiscordOnly.Right + Dpi(6), Dpi(35));
 
             Label lblPresetHint = new Label();
             lblPresetHint.Text = "Editöre önizleme yükler; kaydetmek için Listeyi Kaydet'e basın.";
@@ -1496,6 +1502,7 @@ namespace RobloxDPITurbo
             editorToolbar.Controls.Add(lblPresets);
             editorToolbar.Controls.Add(_btnPresetRobloxDiscord);
             editorToolbar.Controls.Add(_btnPresetRobloxOnly);
+            editorToolbar.Controls.Add(_btnPresetDiscordOnly);
             editorToolbar.Controls.Add(_btnPresetTurkiyeGenel);
             editorToolbar.Controls.Add(lblPresetHint);
 
@@ -1839,6 +1846,7 @@ namespace RobloxDPITurbo
 
             _btnPresetRobloxDiscord.Click += delegate(object sender, EventArgs e) { ApplyDomainPreset(0); };
             _btnPresetRobloxOnly.Click += delegate(object sender, EventArgs e) { ApplyDomainPreset(1); };
+            _btnPresetDiscordOnly.Click += delegate(object sender, EventArgs e) { ApplyDomainPreset(3); };
             _btnPresetTurkiyeGenel.Click += delegate(object sender, EventArgs e) { ApplyDomainPreset(2); };
 
             _cboProfile.SelectedIndexChanged += OnConfigSelectionChanged;
@@ -4440,6 +4448,11 @@ namespace RobloxDPITurbo
             {
                 presetName = "Sadece Roblox";
                 content = string.Join(Environment.NewLine, DefaultRobloxDomains) + Environment.NewLine;
+            }
+            else if (presetKind == 3)
+            {
+                presetName = "Sadece Discord";
+                content = string.Join(Environment.NewLine, DefaultDiscordDomains) + Environment.NewLine;
             }
             else if (presetKind == 2)
             {
