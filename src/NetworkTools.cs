@@ -69,20 +69,36 @@ namespace RobloxDPITurbo
 
     public sealed class StrategyTestRow
     {
+        public int TierNumber { get; set; }
         public DpiMode Mode { get; set; }
         public string ProfileName { get; set; }
+        public string SpeedImpact { get; set; }
+        public string DnsSummary { get; set; }
+        public string DnsEndpoint { get; set; }
+        public bool UseDohProxy { get; set; }
+        public string DohEndpointUrl { get; set; }
+        public bool BlockQuicInitial { get; set; }
         public int PassedCount { get; set; }
         public int TotalCount { get; set; }
         public int AvgHandshakeMs { get; set; }
         public bool Success { get; set; }
+        public bool SelectedAsWinner { get; set; }
         public string Summary { get; set; }
     }
 
     public sealed class StrategyFinderResult
     {
         public bool Success { get; set; }
+        public bool Cancelled { get; set; }
+        public bool StoppedEarlyOnLightest { get; set; }
+        public int RecommendedTierNumber { get; set; }
         public DpiMode RecommendedMode { get; set; }
         public string RecommendedProfileName { get; set; }
+        public string RecommendedSpeedImpact { get; set; }
+        public string RecommendedDnsEndpoint { get; set; }
+        public bool RecommendedUseDohProxy { get; set; }
+        public string RecommendedDohEndpointUrl { get; set; }
+        public bool RecommendedBlockQuicInitial { get; set; }
         public string Details { get; set; }
         public List<StrategyTestRow> Rows { get; set; }
     }
@@ -106,7 +122,11 @@ namespace RobloxDPITurbo
 
     public static class NetworkTools
     {
-        public const string CurrentVersion = "1.1.0";
+        public const string CurrentVersion = "1.2.0";
+        public const string BrandName = "VeloDPI";
+
+        [System.Runtime.InteropServices.DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
+        private static extern uint DnsFlushResolverCacheNative();
 
         private const string AutoStartTaskName = "RobloxDPITurbo_AutoStart";
         private const string GitHubLatestReleaseApiUrl = "https://api.github.com/repos/SandL0J/RobloxDPI-Turbo/releases/latest";
@@ -118,15 +138,35 @@ namespace RobloxDPITurbo
         private static readonly object RngLock = new object();
         private static readonly Random Rng = new Random();
 
-        private sealed class StrategyCandidateEntry
+        private sealed class ProgressiveTierEntry
         {
+            public readonly int TierNumber;
             public readonly DpiMode Mode;
             public readonly string ProfileName;
+            public readonly string SpeedImpact;
+            public readonly string DnsEndpoint;
+            public readonly bool UseDohProxy;
+            public readonly string DohEndpointUrl;
+            public readonly bool BlockQuicInitial;
 
-            public StrategyCandidateEntry(DpiMode mode, string profileName)
+            public ProgressiveTierEntry(
+                int tierNumber,
+                DpiMode mode,
+                string profileName,
+                string speedImpact,
+                string dnsEndpoint,
+                bool useDohProxy,
+                string dohEndpointUrl,
+                bool blockQuicInitial)
             {
+                TierNumber = tierNumber;
                 Mode = mode;
                 ProfileName = profileName;
+                SpeedImpact = speedImpact;
+                DnsEndpoint = dnsEndpoint;
+                UseDohProxy = useDohProxy;
+                DohEndpointUrl = dohEndpointUrl;
+                BlockQuicInitial = blockQuicInitial;
             }
         }
 
@@ -669,131 +709,288 @@ namespace RobloxDPITurbo
 
         public static StrategyFinderResult RunStrategyFinder(string dnsEndpointSpec, string blacklistPath, Action<string> logger = null)
         {
-            IPAddress dnsAddr;
-            int dnsPort;
-            if (!ParseDnsEndpoint(dnsEndpointSpec, out dnsAddr, out dnsPort))
+            return RunProgressiveStrategyFinder(dnsEndpointSpec, blacklistPath, true, null, null, logger);
+        }
+
+        public static StrategyFinderResult RunProgressiveStrategyFinder(
+            string dnsEndpointSpec,
+            string blacklistPath,
+            bool stopOnFirstPass,
+            Func<bool> shouldCancel,
+            Action<StrategyTestRow, int, int> onTierCompleted,
+            Action<string> logger = null)
+        {
+            IPAddress userDnsAddr;
+            int userDnsPort;
+            string userDnsSpec;
+            if (ParseDnsEndpoint(dnsEndpointSpec, out userDnsAddr, out userDnsPort))
             {
-                dnsAddr = IPAddress.Parse("1.1.1.1");
-                dnsPort = 53;
+                userDnsSpec = userDnsPort == 53
+                    ? userDnsAddr.ToString()
+                    : string.Format("{0}:{1}", userDnsAddr, userDnsPort);
+            }
+            else
+            {
+                userDnsSpec = "1.1.1.1";
             }
 
-            string dnsIpv4 = dnsAddr.ToString();
-            ushort dnsPortUshort = (ushort)dnsPort;
-
-            StrategyCandidateEntry[] candidates = new StrategyCandidateEntry[]
+            ProgressiveTierEntry[] tiers = new ProgressiveTierEntry[]
             {
-                new StrategyCandidateEntry(DpiMode.ZeroStutterAutoTtl, "Sıfır Donma Modu [Auto-TTL]"),
-                new StrategyCandidateEntry(DpiMode.SuperonlineBadSeq, "Superonline / Agresif Mod [BadSeq + 3'lü Parça]"),
-                new StrategyCandidateEntry(DpiMode.PureFragmentation, "Saf Parçalama Modu [Sıfır Sahte Paket]"),
-                new StrategyCandidateEntry(DpiMode.ClassicFixedTtl5, "Klasik Mod [TTL=5]")
+                new ProgressiveTierEntry(
+                    1,
+                    DpiMode.FilteredRobloxDiscord,
+                    "Kademe 1: Sadece Oyun & Ses [Saf SNI]",
+                    "%0 Hız Etkisi (En Hafif)",
+                    userDnsSpec,
+                    false,
+                    null,
+                    false),
+                new ProgressiveTierEntry(
+                    2,
+                    DpiMode.PureFragmentation,
+                    "Kademe 2: Saf Parçalama [Sahte Paketsiz]",
+                    "%0 Hız Etkisi (Çok Hafif)",
+                    userDnsSpec,
+                    false,
+                    null,
+                    true),
+                new ProgressiveTierEntry(
+                    3,
+                    DpiMode.ZeroStutterAutoTtl,
+                    "Kademe 3: Akıllı Otomatik [Auto-TTL]",
+                    "Sıfır Takılma (Dengeli)",
+                    userDnsSpec,
+                    false,
+                    null,
+                    true),
+                new ProgressiveTierEntry(
+                    4,
+                    DpiMode.ZeroStutterAutoTtl,
+                    "Kademe 4: Auto-TTL + Port 5353 DNS",
+                    "Dengeli (Port 5353)",
+                    "208.67.222.222:5353",
+                    false,
+                    null,
+                    true),
+                new ProgressiveTierEntry(
+                    5,
+                    DpiMode.SuperonlineBadSeq,
+                    "Kademe 5: Superonline BadSeq + 3'lü Parça",
+                    "Tam Güç (Katı ISS)",
+                    "94.140.14.140:5353",
+                    false,
+                    null,
+                    true),
+                new ProgressiveTierEntry(
+                    6,
+                    DpiMode.SuperonlineBadSeq,
+                    "Kademe 6: Tam Kalkan [BadSeq + Şifreli DoH]",
+                    "Maksimum Kalkan (DoH)",
+                    "1.1.1.1",
+                    true,
+                    "https://1.1.1.1/dns-query",
+                    true)
             };
 
-            SafeLog(logger, string.Format("[Strateji Bulucu] ISS otomatik bypass taraması başlatılıyor (DNS: {0}:{1})...", dnsIpv4, dnsPortUshort));
+            SafeLog(logger, string.Format(
+                "[Sihirbaz] Kademeli en hafif ayar taraması başlatılıyor (Kullanıcı DNS: {0}, Erken Durdurma: {1})...",
+                userDnsSpec,
+                stopOnFirstPass ? "Açık" : "Kapalı"));
 
             StrategyFinderResult finalResult = new StrategyFinderResult();
             finalResult.Success = false;
+            finalResult.Cancelled = false;
+            finalResult.StoppedEarlyOnLightest = false;
+            finalResult.RecommendedTierNumber = 3;
             finalResult.RecommendedMode = DpiMode.ZeroStutterAutoTtl;
-            finalResult.RecommendedProfileName = candidates[0].ProfileName;
-            finalResult.Rows = new List<StrategyTestRow>(candidates.Length);
+            finalResult.RecommendedProfileName = tiers[2].ProfileName;
+            finalResult.RecommendedSpeedImpact = tiers[2].SpeedImpact;
+            finalResult.RecommendedDnsEndpoint = userDnsSpec;
+            finalResult.RecommendedUseDohProxy = false;
+            finalResult.RecommendedDohEndpointUrl = null;
+            finalResult.RecommendedBlockQuicInitial = true;
+            finalResult.Rows = new List<StrategyTestRow>(tiers.Length);
 
             StrategyTestRow bestRow = null;
+            int prevDnsRefreshTimeout = ServicePointManager.DnsRefreshTimeout;
 
-            for (int i = 0; i < candidates.Length; i++)
+            try
             {
-                StrategyCandidateEntry candidate = candidates[i];
-                StrategyTestRow row = new StrategyTestRow();
-                row.Mode = candidate.Mode;
-                row.ProfileName = candidate.ProfileName;
-                row.PassedCount = 0;
-                row.TotalCount = 3;
-                row.AvgHandshakeMs = 0;
-                row.Success = false;
-                row.Summary = "Test edilemedi";
-
-                SafeLog(logger, string.Format("[Strateji Bulucu] Test ediliyor ({0}/{1}): {2}...", i + 1, candidates.Length, candidate.ProfileName));
-
-                DpiEngine tempEngine = new DpiEngine();
-                bool started = false;
-                try
+                for (int i = 0; i < tiers.Length; i++)
                 {
-                    DpiEngineConfig cfg = new DpiEngineConfig();
-                    cfg.Mode = candidate.Mode;
-                    cfg.DnsIpv4 = dnsIpv4;
-                    cfg.DnsPort = dnsPortUshort;
-                    cfg.BlacklistFilePath = blacklistPath;
-                    cfg.PrewarmDnsOnStart = false;
-                    cfg.BlockIpv6Dns = true;
-                    cfg.EnableDiscordRtcFix = true;
-                    cfg.SplitAtMidSni = true;
-
-                    string startErr;
-                    started = tempEngine.Start(cfg, out startErr);
-                    if (!started)
+                    if (shouldCancel != null && shouldCancel())
                     {
-                        row.Summary = SanitizePathText(string.IsNullOrEmpty(startErr) ? "DPI motoru başlatılamadı." : startErr);
-                        SafeLog(logger, string.Format("[Strateji Bulucu] {0} -> Başlatılamadı: {1}", candidate.ProfileName, row.Summary));
-                        finalResult.Rows.Add(row);
-                        continue;
+                        finalResult.Cancelled = true;
+                        SafeLog(logger, "[Sihirbaz] Tarama kullanıcı tarafından iptal edildi.");
+                        break;
                     }
 
-                    Thread.Sleep(150);
+                    FlushDnsCacheFast();
 
-                    int passedCount;
-                    int totalCount;
-                    int avgMs;
-                    string probeDetails;
-                    ProbeLiveHttpsTargets(3000, true, out passedCount, out totalCount, out avgMs, out probeDetails);
+                    ProgressiveTierEntry tier = tiers[i];
+                    StrategyTestRow row = new StrategyTestRow();
+                    row.TierNumber = tier.TierNumber;
+                    row.Mode = tier.Mode;
+                    row.ProfileName = tier.ProfileName;
+                    row.SpeedImpact = tier.SpeedImpact;
+                    row.DnsEndpoint = tier.DnsEndpoint;
+                    row.UseDohProxy = tier.UseDohProxy;
+                    row.DohEndpointUrl = tier.DohEndpointUrl;
+                    row.BlockQuicInitial = tier.BlockQuicInitial;
+                    row.DnsSummary = tier.UseDohProxy ? "DoH HTTPS (1.1.1.1)" : tier.DnsEndpoint;
+                    row.PassedCount = 0;
+                    row.TotalCount = 4;
+                    row.AvgHandshakeMs = 0;
+                    row.Success = false;
+                    row.SelectedAsWinner = false;
+                    row.Summary = "Test edilemedi";
 
-                    row.PassedCount = passedCount;
-                    row.TotalCount = totalCount;
-                    row.AvgHandshakeMs = avgMs;
-                    row.Success = passedCount == totalCount;
-                    row.Summary = string.Format("{0}/{1} hedef ({2} ms) — {3}", passedCount, totalCount, avgMs, probeDetails);
+                    SafeLog(logger, string.Format(
+                        "[Sihirbaz] Test ediliyor ({0}/{1}): {2} [{3} | DNS: {4}]...",
+                        i + 1,
+                        tiers.Length,
+                        tier.ProfileName,
+                        tier.SpeedImpact,
+                        row.DnsSummary));
 
-                    SafeLog(logger, string.Format("[Strateji Bulucu] {0} -> {1}", candidate.ProfileName, row.Summary));
-                    finalResult.Rows.Add(row);
-
-                    if (bestRow == null)
+                    DpiEngine tempEngine = new DpiEngine();
+                    bool started = false;
+                    try
                     {
-                        if (passedCount > 0)
+                        IPAddress tierDnsAddr;
+                        int tierDnsPort;
+                        if (!ParseDnsEndpoint(tier.DnsEndpoint, out tierDnsAddr, out tierDnsPort))
                         {
-                            bestRow = row;
+                            tierDnsAddr = IPAddress.Parse("1.1.1.1");
+                            tierDnsPort = 53;
+                        }
+
+                        DpiEngineConfig cfg = new DpiEngineConfig();
+                        cfg.Mode = tier.Mode;
+                        cfg.DnsIpv4 = tierDnsAddr.ToString();
+                        cfg.DnsPort = (ushort)tierDnsPort;
+                        cfg.BlacklistFilePath = blacklistPath;
+                        cfg.PrewarmDnsOnStart = false;
+                        cfg.BlockIpv6Dns = true;
+                        cfg.EnableDiscordRtcFix = true;
+                        cfg.SplitAtMidSni = true;
+                        cfg.BlockQuicInitial = tier.BlockQuicInitial;
+                        cfg.UseDohProxy = tier.UseDohProxy;
+                        cfg.DohEndpointUrl = tier.DohEndpointUrl;
+
+                        string startErr;
+                        started = tempEngine.Start(cfg, out startErr);
+                        if (!started)
+                        {
+                            row.Summary = SanitizePathText(string.IsNullOrEmpty(startErr) ? "DPI motoru başlatılamadı." : startErr);
+                            SafeLog(logger, string.Format("[Sihirbaz] {0} -> Başlatılamadı: {1}", tier.ProfileName, row.Summary));
+                        }
+                        else
+                        {
+                            Thread.Sleep(150);
+
+                            int passedCount;
+                            int totalCount;
+                            int avgMs;
+                            string probeDetails;
+                            ProbeLiveHttpsTargets(2600, true, out passedCount, out totalCount, out avgMs, out probeDetails);
+
+                            row.PassedCount = passedCount;
+                            row.TotalCount = totalCount;
+                            row.AvgHandshakeMs = avgMs;
+                            row.Success = totalCount > 0 && passedCount == totalCount;
+                            row.Summary = string.Format("{0}/{1} hedef ({2} ms) — {3}", passedCount, totalCount, avgMs, probeDetails);
+
+                            SafeLog(logger, string.Format("[Sihirbaz] {0} -> {1}", tier.ProfileName, row.Summary));
                         }
                     }
-                    else if (row.PassedCount > bestRow.PassedCount ||
-                             (row.PassedCount == bestRow.PassedCount && row.AvgHandshakeMs < bestRow.AvgHandshakeMs))
+                    catch (Exception ex)
+                    {
+                        row.Summary = SanitizePathText(ex.Message);
+                        SafeLog(logger, string.Format("[Sihirbaz] {0} -> Hata: {1}", tier.ProfileName, row.Summary));
+                    }
+                    finally
+                    {
+                        if (started)
+                        {
+                            try { tempEngine.Stop(); } catch { }
+                        }
+                        try { tempEngine.Dispose(); } catch { }
+                        if (started && (shouldCancel == null || !shouldCancel()))
+                        {
+                            Thread.Sleep(150);
+                        }
+                    }
+
+                    if (row.PassedCount > 0 && IsBetterStrategyCandidate(row, bestRow))
                     {
                         bestRow = row;
                     }
-                }
-                catch (Exception ex)
-                {
-                    row.Summary = SanitizePathText(ex.Message);
-                    SafeLog(logger, string.Format("[Strateji Bulucu] {0} -> Hata: {1}", candidate.ProfileName, row.Summary));
-                    finalResult.Rows.Add(row);
-                }
-                finally
-                {
-                    if (started)
+
+                    bool stopEarly = false;
+                    if (row.Success && stopOnFirstPass)
                     {
-                        try { tempEngine.Stop(); } catch { }
+                        row.SelectedAsWinner = true;
+                        bestRow = row;
+                        finalResult.StoppedEarlyOnLightest = true;
+                        stopEarly = true;
                     }
-                    try { tempEngine.Dispose(); } catch { }
-                    if (started)
+
+                    finalResult.Rows.Add(row);
+                    SafeTierCallback(onTierCompleted, row, i + 1, tiers.Length);
+
+                    if (stopEarly)
                     {
-                        Thread.Sleep(150);
+                        SafeLog(logger, string.Format("[Sihirbaz] En hafif tam çalışan kademe bulundu: {0}. Tarama erken tamamlandı.", row.ProfileName));
+                        break;
                     }
                 }
             }
-
-            if (bestRow != null)
+            finally
             {
+                try
+                {
+                    ServicePointManager.DnsRefreshTimeout = prevDnsRefreshTimeout;
+                }
+                catch
+                {
+                }
+            }
+
+            if (finalResult.Cancelled)
+            {
+                finalResult.Success = false;
+                finalResult.StoppedEarlyOnLightest = false;
+                for (int r = 0; r < finalResult.Rows.Count; r++)
+                {
+                    finalResult.Rows[r].SelectedAsWinner = false;
+                }
+                finalResult.Details = finalResult.Rows.Count > 0
+                    ? string.Format("Tarama kullanıcı tarafından durduruldu ({0}/{1} kademe test edildi).", finalResult.Rows.Count, tiers.Length)
+                    : "Tarama kullanıcı tarafından durduruldu.";
+            }
+            else if (bestRow != null)
+            {
+                for (int r = 0; r < finalResult.Rows.Count; r++)
+                {
+                    finalResult.Rows[r].SelectedAsWinner = false;
+                }
+                bestRow.SelectedAsWinner = true;
+
                 finalResult.Success = true;
+                finalResult.RecommendedTierNumber = bestRow.TierNumber;
                 finalResult.RecommendedMode = bestRow.Mode;
                 finalResult.RecommendedProfileName = bestRow.ProfileName;
+                finalResult.RecommendedSpeedImpact = bestRow.SpeedImpact;
+                finalResult.RecommendedDnsEndpoint = bestRow.DnsEndpoint;
+                finalResult.RecommendedUseDohProxy = bestRow.UseDohProxy;
+                finalResult.RecommendedDohEndpointUrl = bestRow.DohEndpointUrl;
+                finalResult.RecommendedBlockQuicInitial = bestRow.BlockQuicInitial;
                 finalResult.Details = string.Format(
-                    "Önerilen profil: {0} ({1}/{2} hedef erişilebilir, ort. {3} ms)",
+                    "Önerilen: {0} | {1} | DNS: {2} ({3}/{4} hedef, ort. {5} ms)",
                     bestRow.ProfileName,
+                    bestRow.SpeedImpact,
+                    bestRow.DnsSummary,
                     bestRow.PassedCount,
                     bestRow.TotalCount,
                     bestRow.AvgHandshakeMs);
@@ -801,12 +998,66 @@ namespace RobloxDPITurbo
             else
             {
                 finalResult.Success = false;
-                string firstReason = finalResult.Rows.Count > 0 ? finalResult.Rows[0].Summary : "Hiçbir profil hedefe ulaşamadı.";
-                finalResult.Details = string.Format("Çalışan bir bypass profili bulunamadı ({0}).", firstReason);
+                string firstReason = finalResult.Rows.Count > 0 ? finalResult.Rows[0].Summary : "Hiçbir kademe hedefe ulaşamadı.";
+                finalResult.Details = string.Format("Çalışan bir bypass kademesi bulunamadı ({0}).", firstReason);
             }
 
-            SafeLog(logger, "[Strateji Bulucu] " + finalResult.Details);
+            SafeLog(logger, "[Sihirbaz] " + finalResult.Details);
             return finalResult;
+        }
+
+        private static bool IsBetterStrategyCandidate(StrategyTestRow candidate, StrategyTestRow currentBest)
+        {
+            if (candidate == null || candidate.PassedCount <= 0)
+            {
+                return false;
+            }
+            if (currentBest == null)
+            {
+                return true;
+            }
+            if (candidate.PassedCount != currentBest.PassedCount)
+            {
+                return candidate.PassedCount > currentBest.PassedCount;
+            }
+
+            if (candidate.Success && currentBest.Success)
+            {
+                if (candidate.TierNumber < currentBest.TierNumber)
+                {
+                    return currentBest.AvgHandshakeMs + 250 >= candidate.AvgHandshakeMs;
+                }
+                if (candidate.TierNumber > currentBest.TierNumber)
+                {
+                    return candidate.AvgHandshakeMs + 250 < currentBest.AvgHandshakeMs;
+                }
+                return candidate.AvgHandshakeMs < currentBest.AvgHandshakeMs;
+            }
+
+            if (candidate.TierNumber != currentBest.TierNumber)
+            {
+                return candidate.TierNumber < currentBest.TierNumber;
+            }
+
+            return candidate.AvgHandshakeMs < currentBest.AvgHandshakeMs;
+        }
+
+        private static void SafeTierCallback(
+            Action<StrategyTestRow, int, int> callback,
+            StrategyTestRow row,
+            int completedIndex,
+            int totalCount)
+        {
+            if (callback != null && row != null)
+            {
+                try
+                {
+                    callback(row, completedIndex, totalCount);
+                }
+                catch
+                {
+                }
+            }
         }
 
         public static RobloxServerInfo GetLatestRobloxServer()
@@ -1067,8 +1318,28 @@ namespace RobloxDPITurbo
             }
         }
 
+        public static bool FlushDnsCacheFast()
+        {
+            try
+            {
+                ServicePointManager.DnsRefreshTimeout = 0;
+                uint result = DnsFlushResolverCacheNative();
+                return result != 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static bool FlushDnsCache(Action<string> logger = null)
         {
+            if (FlushDnsCacheFast())
+            {
+                SafeLog(logger, "[DNS] Windows DNS önbelleği temizlendi (DnsFlushResolverCache).");
+                return true;
+            }
+
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo();
@@ -1858,12 +2129,14 @@ namespace RobloxDPITurbo
             string[] urls = new string[]
             {
                 "https://www.roblox.com",
+                "https://apis.roblox.com",
                 "https://tr.rbxcdn.com",
                 "https://discord.com"
             };
             string[] labels = new string[]
             {
                 "www.roblox.com",
+                "apis.roblox.com",
                 "tr.rbxcdn.com",
                 "discord.com"
             };
@@ -2023,7 +2296,7 @@ namespace RobloxDPITurbo
                 {
                     req.ConnectionGroupName = Guid.NewGuid().ToString("N");
                 }
-                req.UserAgent = "RobloxDPITurbo/" + CurrentVersion;
+                req.UserAgent = BrandName + "/" + CurrentVersion;
                 if (!string.IsNullOrEmpty(acceptHeader))
                 {
                     req.Accept = acceptHeader;
