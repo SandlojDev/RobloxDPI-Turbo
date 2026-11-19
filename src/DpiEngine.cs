@@ -32,9 +32,11 @@ namespace RobloxDPITurbo
         public bool BlockIpv6Dns { get; set; }
         public bool EnableDiscordRtcFix { get; set; }
         public bool SplitAtMidSni { get; set; }
+        public bool RandomizeSniSplit { get; set; }
         public bool BlockQuicInitial { get; set; }
         public bool UseDohProxy { get; set; }
         public string DohEndpointUrl { get; set; }
+        public bool EnableDohFailover { get; set; }
 
         public DpiEngineConfig()
         {
@@ -46,9 +48,11 @@ namespace RobloxDPITurbo
             BlockIpv6Dns = true;
             EnableDiscordRtcFix = true;
             SplitAtMidSni = true;
+            RandomizeSniSplit = true;
             BlockQuicInitial = true;
             UseDohProxy = false;
             DohEndpointUrl = "https://1.1.1.1/dns-query";
+            EnableDohFailover = true;
         }
     }
 
@@ -64,6 +68,8 @@ namespace RobloxDPITurbo
         public long QuicInitialsBlocked { get; set; }
         public long TotalPacketsProcessed { get; set; }
         public long TotalBytesProcessed { get; set; }
+        public long DohFailoverSwitches { get; set; }
+        public string ActiveDohEndpoint { get; set; }
         public string LastSniDomain { get; set; }
         public DateTime StartTimeUtc { get; set; }
     }
@@ -108,6 +114,14 @@ namespace RobloxDPITurbo
         private static readonly byte[] LocationHttpPrefix = Encoding.ASCII.GetBytes("location:");
         private static readonly byte[] HttpSchemeBytes = Encoding.ASCII.GetBytes("http://");
 
+        public static readonly string[] DohFailoverPool = new string[]
+        {
+            "https://1.1.1.1/dns-query",
+            "https://dns.quad9.net/dns-query",
+            "https://dns.adguard-dns.com/dns-query",
+            "https://dns.google/dns-query"
+        };
+
         private sealed class CachedDns
         {
             public readonly byte[] ResponseBytes;
@@ -123,12 +137,14 @@ namespace RobloxDPITurbo
         private readonly object _lifecycleLock = new object();
         private readonly object _stateLock = new object();
         private readonly object _dohSendLock = new object();
+        private readonly object _dohFailoverLock = new object();
         private readonly ConcurrentDictionary<string, CachedDns> _dohCache = new ConcurrentDictionary<string, CachedDns>(StringComparer.Ordinal);
         private int _dohInFlight;
 
-        // Single-thread owned packet tracking tables (no locking in packet hot path)
+        // Single-thread owned packet tracking tables & PRNG state (no locking in packet hot path)
         private readonly uint[] _dnsOrigServerBySrcPort = new uint[65536];
         private readonly byte[] _serverTtlByClientPort = new byte[65536];
+        private uint _rngState = 0x5EED1337u;
 
         // Pre-allocated buffers (zero heap allocation in steady-state packet loop)
         private readonly byte[] _packetBuffer = new byte[MaxPacketSize];
@@ -147,9 +163,12 @@ namespace RobloxDPITurbo
         private bool _blockIpv6Dns = true;
         private bool _enableDiscordRtcFix = true;
         private bool _splitAtMidSni = true;
+        private bool _randomSplit = true;
         private bool _blockQuicInitial = true;
         private bool _useDohProxy;
+        private bool _enableDohFailover = true;
         private string _dohEndpointUrl = "https://1.1.1.1/dns-query";
+        private volatile string _activeDohUrl = "https://1.1.1.1/dns-query";
         private HashSet<string> _allowedDomains;
 
         private long _tlsHandshakesFragmented;
@@ -161,6 +180,7 @@ namespace RobloxDPITurbo
         private long _quicInitialsBlocked;
         private long _totalPacketsProcessed;
         private long _totalBytesProcessed;
+        private long _dohFailoverSwitches;
         private string _lastSniDomain;
         private DateTime _startTimeUtc = DateTime.MinValue;
 
@@ -272,11 +292,15 @@ namespace RobloxDPITurbo
                 _blockIpv6Dns = effective.BlockIpv6Dns;
                 _enableDiscordRtcFix = effective.EnableDiscordRtcFix;
                 _splitAtMidSni = effective.SplitAtMidSni;
+                _randomSplit = effective.RandomizeSniSplit;
                 _blockQuicInitial = effective.BlockQuicInitial;
                 _useDohProxy = effective.UseDohProxy;
+                _enableDohFailover = effective.EnableDohFailover;
                 _dohEndpointUrl = string.IsNullOrEmpty(effective.DohEndpointUrl)
                     ? "https://1.1.1.1/dns-query"
                     : effective.DohEndpointUrl.Trim();
+                _activeDohUrl = _dohEndpointUrl;
+                _rngState = unchecked((uint)Environment.TickCount) | 1u;
 
                 if (_useDohProxy)
                 {
@@ -297,15 +321,17 @@ namespace RobloxDPITurbo
                     {
                     }
 
-                    try
+                    ConfigureDohServicePoint(dohUri);
+                    if (_enableDohFailover)
                     {
-                        ServicePoint sp = ServicePointManager.FindServicePoint(dohUri);
-                        sp.ConnectionLimit = 32;
-                        sp.Expect100Continue = false;
-                        sp.UseNagleAlgorithm = false;
-                    }
-                    catch
-                    {
+                        for (int i = 0; i < DohFailoverPool.Length; i++)
+                        {
+                            Uri poolUri;
+                            if (Uri.TryCreate(DohFailoverPool[i], UriKind.Absolute, out poolUri))
+                            {
+                                ConfigureDohServicePoint(poolUri);
+                            }
+                        }
                     }
 
                     if (dohUri.HostNameType == UriHostNameType.Dns)
@@ -481,15 +507,17 @@ namespace RobloxDPITurbo
                 _workerThread.Start();
 
                 RaiseLog(string.Format(
-                    "[MOTOR] Başlatıldı -> Mod: {0} | DNS: {1}:{2} | Mid-SNI: {3} | IPv6-DNS: {4} | RTC: {5} | QUIC: {6} | DoH: {7}",
+                    "[MOTOR] Başlatıldı -> Mod: {0} | DNS: {1}:{2} | Mid-SNI: {3} | Dinamik-SNI: {4} | IPv6-DNS: {5} | RTC: {6} | QUIC: {7} | DoH: {8} | DoH-Yedek: {9}",
                     _activeMode,
                     dnsAddr,
                     dnsPort,
                     _splitAtMidSni ? "Açık" : "Kapalı",
+                    (_splitAtMidSni && _randomSplit) ? "Açık" : "Kapalı",
                     _blockIpv6Dns ? "Engelli" : "Açık",
                     _enableDiscordRtcFix ? "Açık" : "Kapalı",
                     _blockQuicInitial ? "Engelli" : "Açık",
-                    _useDohProxy ? "Açık" : "Kapalı"));
+                    _useDohProxy ? "Açık" : "Kapalı",
+                    (_useDohProxy && _enableDohFailover) ? "Açık" : "Kapalı"));
 
                 // Flush DNS cache so stale ISP-poisoned entries are cleared immediately
                 NetworkTools.FlushDnsCache(RaiseLog);
@@ -572,6 +600,9 @@ namespace RobloxDPITurbo
             snap.QuicInitialsBlocked = Interlocked.Read(ref _quicInitialsBlocked);
             snap.TotalPacketsProcessed = Interlocked.Read(ref _totalPacketsProcessed);
             snap.TotalBytesProcessed = Interlocked.Read(ref _totalBytesProcessed);
+            snap.DohFailoverSwitches = Interlocked.Read(ref _dohFailoverSwitches);
+            string activeDoh = _activeDohUrl;
+            snap.ActiveDohEndpoint = _useDohProxy ? (activeDoh ?? string.Empty) : string.Empty;
 
             lock (_stateLock)
             {
@@ -579,6 +610,17 @@ namespace RobloxDPITurbo
                 snap.StartTimeUtc = _startTimeUtc;
             }
             return snap;
+        }
+
+        public void ClearDohCache()
+        {
+            try
+            {
+                _dohCache.Clear();
+            }
+            catch
+            {
+            }
         }
 
         public void ResetStats()
@@ -592,6 +634,7 @@ namespace RobloxDPITurbo
             Interlocked.Exchange(ref _quicInitialsBlocked, 0);
             Interlocked.Exchange(ref _totalPacketsProcessed, 0);
             Interlocked.Exchange(ref _totalBytesProcessed, 0);
+            Interlocked.Exchange(ref _dohFailoverSwitches, 0);
 
             lock (_stateLock)
             {
@@ -1009,19 +1052,16 @@ namespace RobloxDPITurbo
                 int split2;
                 if (_splitAtMidSni && sniOffset > 2 && sniLen > 2)
                 {
-                    split2 = sniOffset + (sniLen / 2);
-                    if (split2 < 4)
-                    {
-                        split2 = 4;
-                    }
-                    else if (split2 > payloadLen - 2)
-                    {
-                        split2 = payloadLen - 2;
-                    }
+                    int delta = (_randomSplit && sniLen >= 6) ? NextSplitJitter(-2, 2) : 0;
+                    split2 = ComputeMidSniSplitPos(sniOffset, sniLen, payloadLen, delta, split1 + 2, payloadLen - 2);
                 }
                 else
                 {
                     split2 = Math.Min(payloadLen / 2, payloadLen - 2);
+                }
+                if (split2 <= split1 + 1)
+                {
+                    split2 = Math.Min(payloadLen - 2, split1 + 2);
                 }
 
                 int frag3PayloadLen = payloadLen - split2;
@@ -1093,18 +1133,10 @@ namespace RobloxDPITurbo
 
             // Reverse Native Fragmentation: split at Mid-SNI when enabled and valid, otherwise offset 2; send Fragment 2 FIRST, Fragment 1 SECOND
             int splitPos = 2;
-            if (isTls && _splitAtMidSni && sniOffset > 0 && sniLen > 2 && payloadLen > 4)
+            if (isTls && _splitAtMidSni && sniOffset > 2 && sniLen > 2 && payloadLen > 4)
             {
-                splitPos = sniOffset + (sniLen / 2);
-                int maxSplit = payloadLen - 2;
-                if (splitPos < 2)
-                {
-                    splitPos = 2;
-                }
-                else if (splitPos > maxSplit)
-                {
-                    splitPos = maxSplit;
-                }
+                int delta = (_randomSplit && sniLen >= 6) ? NextSplitJitter(-2, 2) : 0;
+                splitPos = ComputeMidSniSplitPos(sniOffset, sniLen, payloadLen, delta, 2, payloadLen - 2);
             }
 
             int frag2SinglePayloadLen = payloadLen - splitPos;
@@ -1288,6 +1320,70 @@ namespace RobloxDPITurbo
             }
 
             return (byte)fakeTtl;
+        }
+
+        private int NextSplitJitter(int minDelta, int maxDelta)
+        {
+            if (maxDelta <= minDelta)
+            {
+                return minDelta;
+            }
+
+            uint x = _rngState;
+            if (x == 0u)
+            {
+                x = 0x5EED1337u;
+            }
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            _rngState = x;
+
+            ulong span = (ulong)((long)maxDelta - (long)minDelta + 1L);
+            return (int)((long)minDelta + (long)(x % span));
+        }
+
+        public static int ComputeMidSniSplitPos(int sniOffset, int sniLen, int payloadLen, int delta, int minPos, int maxPos)
+        {
+            int effectiveMin = minPos < 1 ? 1 : minPos;
+            int payloadLimit = payloadLen > 2 ? payloadLen - 2 : (payloadLen > 1 ? payloadLen - 1 : 1);
+            int effectiveMax = maxPos < payloadLimit ? maxPos : payloadLimit;
+            if (effectiveMax < effectiveMin)
+            {
+                effectiveMax = effectiveMin;
+            }
+
+            int pos = sniOffset + (sniLen / 2) + delta;
+
+            int sniMin = sniOffset + 1;
+            int sniMax = sniOffset + sniLen - 2;
+            if (sniMax >= sniMin)
+            {
+                int low = effectiveMin > sniMin ? effectiveMin : sniMin;
+                int high = effectiveMax < sniMax ? effectiveMax : sniMax;
+                if (low <= high)
+                {
+                    if (pos < low)
+                    {
+                        return low;
+                    }
+                    if (pos > high)
+                    {
+                        return high;
+                    }
+                    return pos;
+                }
+            }
+
+            if (pos < effectiveMin)
+            {
+                return effectiveMin;
+            }
+            if (pos > effectiveMax)
+            {
+                return effectiveMax;
+            }
+            return pos;
         }
 
         internal static string BuildFilterString(
@@ -2161,7 +2257,78 @@ namespace RobloxDPITurbo
 
             if (responseBytes == null)
             {
-                responseBytes = QueryDohBytes(_dohEndpointUrl, dnsQueryCopy);
+                string triedUrl = _activeDohUrl;
+                if (string.IsNullOrEmpty(triedUrl))
+                {
+                    triedUrl = _dohEndpointUrl;
+                }
+
+                responseBytes = QueryDohBytes(triedUrl, dnsQueryCopy);
+
+                if ((responseBytes == null || responseBytes.Length < 12) && _enableDohFailover)
+                {
+                    if (_stopRequested || !_isRunning)
+                    {
+                        return;
+                    }
+
+                    string latestActive = _activeDohUrl;
+                    if (!string.IsNullOrEmpty(latestActive) &&
+                        !string.Equals(latestActive, triedUrl, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byte[] latestResp = QueryDohBytes(latestActive, dnsQueryCopy);
+                        if (latestResp != null && latestResp.Length >= 12)
+                        {
+                            responseBytes = latestResp;
+                        }
+                        else
+                        {
+                            triedUrl = latestActive;
+                        }
+                    }
+
+                    if (responseBytes == null || responseBytes.Length < 12)
+                    {
+                        for (int i = 0; i < DohFailoverPool.Length; i++)
+                        {
+                            if (_stopRequested || !_isRunning)
+                            {
+                                return;
+                            }
+
+                            string fallbackUrl = DohFailoverPool[i];
+                            if (string.Equals(fallbackUrl, triedUrl, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+
+                            byte[] fallbackResp = QueryDohBytes(fallbackUrl, dnsQueryCopy);
+                            if (fallbackResp != null && fallbackResp.Length >= 12)
+                            {
+                                responseBytes = fallbackResp;
+
+                                bool switched = false;
+                                lock (_dohFailoverLock)
+                                {
+                                    if (string.Equals(_activeDohUrl, triedUrl, StringComparison.OrdinalIgnoreCase) &&
+                                        !string.Equals(_activeDohUrl, fallbackUrl, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        _activeDohUrl = fallbackUrl;
+                                        switched = true;
+                                    }
+                                }
+
+                                if (switched)
+                                {
+                                    Interlocked.Increment(ref _dohFailoverSwitches);
+                                    RaiseLog(string.Format("[DoH-YEDEK] Birincil DoH yanıt vermedi -> Yedek DoH aktif: {0}", fallbackUrl));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 if (responseBytes == null || responseBytes.Length < 12)
                 {
                     return;
@@ -2231,6 +2398,24 @@ namespace RobloxDPITurbo
                 {
                     Interlocked.Increment(ref _dnsQueriesRedirected);
                 }
+            }
+        }
+
+        private static void ConfigureDohServicePoint(Uri uri)
+        {
+            if (uri == null)
+            {
+                return;
+            }
+            try
+            {
+                ServicePoint sp = ServicePointManager.FindServicePoint(uri);
+                sp.ConnectionLimit = 32;
+                sp.Expect100Continue = false;
+                sp.UseNagleAlgorithm = false;
+            }
+            catch
+            {
             }
         }
 

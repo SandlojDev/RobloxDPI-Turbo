@@ -110,6 +110,9 @@ namespace RobloxDPITurbo
         public int Port { get; set; }
         public string RegionName { get; set; }
         public int? PingMs { get; set; }
+        public bool IsEuropeanRegion { get; set; }
+        public bool IsHighPingWarning { get; set; }
+        public string PingAdvice { get; set; }
         public string StatusText { get; set; }
     }
 
@@ -122,15 +125,15 @@ namespace RobloxDPITurbo
 
     public static class NetworkTools
     {
-        public const string CurrentVersion = "1.2.0";
+        public const string CurrentVersion = "1.3.0";
         public const string BrandName = "VeloDPI";
 
         [System.Runtime.InteropServices.DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
         private static extern uint DnsFlushResolverCacheNative();
 
         private const string AutoStartTaskName = "RobloxDPITurbo_AutoStart";
-        private const string GitHubLatestReleaseApiUrl = "https://api.github.com/repos/SandL0J/RobloxDPI-Turbo/releases/latest";
-        private const string GitHubReleasesFallbackUrl = "https://github.com/SandL0J/RobloxDPI-Turbo/releases";
+        private const string GitHubLatestReleaseApiUrl = "https://api.github.com/repos/SandlojDev/RobloxDPI-Turbo/releases/latest";
+        private const string GitHubReleasesFallbackUrl = "https://github.com/SandlojDev/RobloxDPI-Turbo/releases";
         private const string DohCheckUrl = "https://1.1.1.1/dns-query?name=tr.rbxcdn.com&type=A";
         private const string LatencyBackupRegPath = @"Software\RobloxDPITurbo\LatencyBackup";
         private const string MultimediaSysProfileRegPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
@@ -262,6 +265,147 @@ namespace RobloxDPITurbo
 
             address = parsed;
             return true;
+        }
+
+        public static string ExtractCleanDomainFromInput(string rawInput)
+        {
+            if (string.IsNullOrWhiteSpace(rawInput))
+            {
+                return null;
+            }
+
+            string s = rawInput.Trim();
+            if (s.Length == 0)
+            {
+                return null;
+            }
+
+            int schemeIdx = s.IndexOf("://", StringComparison.Ordinal);
+            if (schemeIdx >= 0)
+            {
+                if (schemeIdx == 0)
+                {
+                    return null;
+                }
+
+                bool validScheme = true;
+                for (int i = 0; i < schemeIdx; i++)
+                {
+                    char sc = s[i];
+                    bool okSchemeChar = (sc >= 'a' && sc <= 'z') ||
+                                        (sc >= 'A' && sc <= 'Z') ||
+                                        (i > 0 && ((sc >= '0' && sc <= '9') || sc == '+' || sc == '-' || sc == '.'));
+                    if (!okSchemeChar)
+                    {
+                        validScheme = false;
+                        break;
+                    }
+                }
+
+                if (validScheme)
+                {
+                    s = s.Substring(schemeIdx + 3);
+                }
+                else
+                {
+                    int firstSep = s.IndexOfAny(new char[] { '/', '?', '#' });
+                    if (firstSep < 0 || schemeIdx < firstSep)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            int pathIdx = s.IndexOfAny(new char[] { '/', '?', '#' });
+            if (pathIdx >= 0)
+            {
+                s = s.Substring(0, pathIdx);
+            }
+
+            int atIdx = s.LastIndexOf('@');
+            if (atIdx >= 0)
+            {
+                if (atIdx == 0 || s.IndexOf('@') != atIdx)
+                {
+                    return null;
+                }
+                s = s.Substring(atIdx + 1);
+            }
+
+            int colonIdx = s.IndexOf(':');
+            if (colonIdx >= 0)
+            {
+                if (colonIdx == 0 || s.IndexOf(':', colonIdx + 1) >= 0)
+                {
+                    return null;
+                }
+                string portStr = s.Substring(colonIdx + 1);
+                int portNum;
+                if (!int.TryParse(portStr, out portNum) || portNum < 1 || portNum > 65535)
+                {
+                    return null;
+                }
+                s = s.Substring(0, colonIdx);
+            }
+
+            s = s.Trim().ToLowerInvariant();
+            if (s.StartsWith("*.", StringComparison.Ordinal))
+            {
+                s = s.Substring(2);
+            }
+
+            if (s.IndexOf("..", StringComparison.Ordinal) >= 0)
+            {
+                return null;
+            }
+
+            s = s.TrimEnd('.');
+            if (s.Length < 3 || s.Length > 253)
+            {
+                return null;
+            }
+
+            if (s.IndexOf('.') <= 0 || s.IndexOf(' ') >= 0)
+            {
+                return null;
+            }
+
+            string[] labels = s.Split('.');
+            if (labels.Length < 2)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < labels.Length; i++)
+            {
+                string label = labels[i];
+                if (label.Length < 1 || label.Length > 63)
+                {
+                    return null;
+                }
+                if (label[0] == '-' || label[label.Length - 1] == '-')
+                {
+                    return null;
+                }
+                for (int c = 0; c < label.Length; c++)
+                {
+                    char ch = label[c];
+                    bool isValidChar = (ch >= 'a' && ch <= 'z') ||
+                                       (ch >= '0' && ch <= '9') ||
+                                       ch == '-';
+                    if (!isValidChar)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            if (Uri.CheckHostName(s) != UriHostNameType.Dns)
+            {
+                return null;
+            }
+
+            return s;
         }
 
         public static DnsBenchmarkRow MeasureHostViaDns(
@@ -652,7 +796,7 @@ namespace RobloxDPITurbo
             {
                 if (statusCode == 404)
                 {
-                    result.ErrorMessage = "Yayınlanmış GitHub sürümü bulunamadı (veya depo erişilemiyor).";
+                    result.ErrorMessage = "Henüz yayınlanmış sürüm bulunamadı (Sürümünüz güncel).";
                 }
                 else if (statusCode == 403)
                 {
@@ -661,7 +805,7 @@ namespace RobloxDPITurbo
                 else
                 {
                     result.ErrorMessage = !string.IsNullOrEmpty(httpErr)
-                        ? httpErr
+                        ? SanitizePathText(httpErr)
                         : "GitHub sürüm kontrolü başarısız.";
                 }
                 return result;
@@ -874,6 +1018,8 @@ namespace RobloxDPITurbo
                         cfg.BlockIpv6Dns = true;
                         cfg.EnableDiscordRtcFix = true;
                         cfg.SplitAtMidSni = true;
+                        cfg.RandomizeSniSplit = true;
+                        cfg.EnableDohFailover = true;
                         cfg.BlockQuicInitial = tier.BlockQuicInitial;
                         cfg.UseDohProxy = tier.UseDohProxy;
                         cfg.DohEndpointUrl = tier.DohEndpointUrl;
@@ -1068,6 +1214,9 @@ namespace RobloxDPITurbo
             info.Port = 0;
             info.RegionName = "-";
             info.PingMs = null;
+            info.IsEuropeanRegion = false;
+            info.IsHighPingWarning = false;
+            info.PingAdvice = string.Empty;
             info.StatusText = "Roblox oyun sunucusu bulunamadı.";
 
             try
@@ -1136,12 +1285,14 @@ namespace RobloxDPITurbo
                 }
 
                 string canonicalIp = parsedIp.ToString();
-                string region = MapRobloxServerRegion(parsedIp);
+                bool isEuropean;
+                string region = MapRobloxServerRegion(parsedIp, out isEuropean);
 
                 info.Found = true;
                 info.ServerIp = canonicalIp;
                 info.Port = parsedPort;
                 info.RegionName = region;
+                info.IsEuropeanRegion = isEuropean;
 
                 try
                 {
@@ -1159,6 +1310,16 @@ namespace RobloxDPITurbo
                     info.PingMs = null;
                 }
 
+                bool highPing = (info.PingMs.HasValue && info.PingMs.Value >= 110) ||
+                                (!isEuropean && info.PingMs.HasValue && info.PingMs.Value >= 95);
+                info.IsHighPingWarning = highPing;
+                info.PingAdvice = highPing
+                    ? string.Format(
+                        "Uzak veya yüksek pingli sunucu ({0} • {1} ms). Daha düşük ping için farklı bir sunucuya bağlanmayı deneyebilirsiniz.",
+                        region,
+                        info.PingMs.Value)
+                    : string.Empty;
+
                 info.StatusText = info.PingMs.HasValue
                     ? string.Format("{0}:{1} — {2} ({3} ms)", canonicalIp, parsedPort, region, info.PingMs.Value)
                     : string.Format("{0}:{1} — {2} (ICMP kapalı)", canonicalIp, parsedPort, region);
@@ -1168,6 +1329,9 @@ namespace RobloxDPITurbo
             catch
             {
                 info.Found = false;
+                info.IsEuropeanRegion = false;
+                info.IsHighPingWarning = false;
+                info.PingAdvice = string.Empty;
                 info.StatusText = "Roblox sunucu bilgisi okunamadı.";
                 return info;
             }
@@ -2515,6 +2679,13 @@ namespace RobloxDPITurbo
 
         private static string MapRobloxServerRegion(IPAddress ip)
         {
+            bool isEuropean;
+            return MapRobloxServerRegion(ip, out isEuropean);
+        }
+
+        private static string MapRobloxServerRegion(IPAddress ip, out bool isEuropean)
+        {
+            isEuropean = false;
             if (ip == null)
             {
                 return "Roblox Oyun Sunucusu";
@@ -2526,28 +2697,79 @@ namespace RobloxDPITurbo
                 byte sub = b[2];
                 if (sub == 5 || sub == 44 || sub == 123)
                 {
+                    isEuropean = true;
                     return "Frankfurt (DE)";
                 }
                 if (sub == 21 || sub == 121)
                 {
+                    isEuropean = true;
                     return "Amsterdam (NL)";
                 }
                 if (sub == 33 || sub == 119)
                 {
+                    isEuropean = true;
                     return "Londra (UK)";
                 }
                 if (sub == 31 || sub == 124)
                 {
+                    isEuropean = true;
                     return "Varşova (PL)";
                 }
                 if (sub == 4 || sub == 122)
                 {
+                    isEuropean = true;
                     return "Paris (FR)";
                 }
+                if (IsUsNorthAmericaRobloxSubnet(sub))
+                {
+                    isEuropean = false;
+                    return "Kuzey Amerika (US)";
+                }
+                if (sub == 50 || sub == 54 || sub == 98 || sub == 105 || sub == 120)
+                {
+                    isEuropean = false;
+                    return "Asya (SG/JP)";
+                }
+                isEuropean = false;
                 return "Roblox Global Sunucu";
             }
 
             return "Roblox Oyun Sunucusu";
+        }
+
+        private static bool IsUsNorthAmericaRobloxSubnet(byte sub)
+        {
+            switch (sub)
+            {
+                case 1:
+                case 11:
+                case 13:
+                case 22:
+                case 23:
+                case 32:
+                case 45:
+                case 48:
+                case 51:
+                case 53:
+                case 55:
+                case 56:
+                case 63:
+                case 67:
+                case 74:
+                case 80:
+                case 86:
+                case 95:
+                case 97:
+                case 99:
+                case 102:
+                case 104:
+                case 115:
+                case 116:
+                case 117:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static string SanitizePathText(string text)
