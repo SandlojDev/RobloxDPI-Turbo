@@ -1,0 +1,27 @@
+# VeloDPI - Hariç Tutma (Whitelist) Listesi
+# Bu listedeki alan adları ve tüm alt alan adları DPI müdahalesinden hariç tutulur
+# (sahte paket gönderilmez, TLS/HTTP parçalanmaz; trafik doğrudan iletilir).
+
+# e-Devlet ve Kamu Hizmetleri
+turkiye.gov.tr
+
+# Bankacılık ve Ödeme Sistemleri
+ziraatbank.com.tr
+garantibbva.com.tr
+isbank.com.tr
+akbank.com
+yapikredi.com.tr
+vakifbank.com.tr
+halkbank.com.tr
+enpara.com
+papara.com
+qnb.com.tr
+denizbank.com
+
+# Anti-Cheat ve Oyun Başlatıcıları
+riotgames.com
+playvalorant.com
+easy.ac
+battleye.com
+steampowered.com
+epicgames.com
