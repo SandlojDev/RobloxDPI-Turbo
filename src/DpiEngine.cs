@@ -92,7 +92,7 @@ namespace RobloxDPITurbo
         private const int AutoTtlA2 = 4;
         private const int AutoTtlMax = 10;
         private const int AutoTtlMinDistance = 3;
-        private const byte AutoTtlFallback = 3;
+        private const byte AutoTtlFallback = 4;
 
         // Source ports registered by NetworkTools DNS benchmark so live tests bypass DNS redirection
         private static readonly bool[] BypassDnsSrcPorts = new bool[65536];
@@ -139,10 +139,40 @@ namespace RobloxDPITurbo
         public static readonly string[] DohFailoverPool = new string[]
         {
             "https://1.1.1.1/dns-query",
-            "https://dns.quad9.net/dns-query",
-            "https://dns.adguard-dns.com/dns-query",
-            "https://dns.google/dns-query"
+            "https://94.140.14.140/dns-query",
+            "https://8.8.8.8/dns-query",
+            "https://208.67.222.222/dns-query",
+            "https://1.0.0.1/dns-query"
         };
+
+        public static string NormalizeDohEndpointUrl(string rawUrl)
+        {
+            if (string.IsNullOrEmpty(rawUrl))
+            {
+                return "https://1.1.1.1/dns-query";
+            }
+
+            string trimmed = rawUrl.Trim();
+            if (trimmed.Length == 0)
+            {
+                return "https://1.1.1.1/dns-query";
+            }
+
+            if (string.Equals(trimmed, "https://dns.quad9.net/dns-query", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(trimmed, "https://9.9.9.9/dns-query", StringComparison.OrdinalIgnoreCase))
+            {
+                return "https://208.67.222.222/dns-query";
+            }
+            if (string.Equals(trimmed, "https://dns.adguard-dns.com/dns-query", StringComparison.OrdinalIgnoreCase))
+            {
+                return "https://94.140.14.140/dns-query";
+            }
+            if (string.Equals(trimmed, "https://dns.google/dns-query", StringComparison.OrdinalIgnoreCase))
+            {
+                return "https://8.8.8.8/dns-query";
+            }
+            return trimmed;
+        }
 
         private sealed class CachedDns
         {
@@ -196,9 +226,13 @@ namespace RobloxDPITurbo
         private bool _enableDiscordMultiDesync = true;
         private string _dohEndpointUrl = "https://1.1.1.1/dns-query";
         private volatile string _activeDohUrl = "https://1.1.1.1/dns-query";
+        private volatile string _dohBootstrapHost;
+        private int _lastQuicLogTick;
         private byte[][] _dynamicFakeTlsPool;
         private volatile HashSet<string> _allowedDomains;
         private volatile HashSet<string> _excludeDomains;
+
+        public volatile bool SuppressVerbosePacketLogs;
 
         private long _tlsHandshakesFragmented;
         private long _httpRequestsFragmented;
@@ -335,10 +369,9 @@ namespace RobloxDPITurbo
                 _dynamicFakeTls = effective.DynamicFakeTls;
                 _enableWhitelist = effective.EnableWhitelist;
                 _enableDiscordMultiDesync = effective.EnableDiscordMultiDesync;
-                _dohEndpointUrl = string.IsNullOrEmpty(effective.DohEndpointUrl)
-                    ? "https://1.1.1.1/dns-query"
-                    : effective.DohEndpointUrl.Trim();
+                _dohEndpointUrl = NormalizeDohEndpointUrl(effective.DohEndpointUrl);
                 _activeDohUrl = _dohEndpointUrl;
+                _dohBootstrapHost = null;
                 _rngState = unchecked((uint)Environment.TickCount) | 1u;
                 _dynamicFakeTlsPool = BuildDynamicFakeTlsPool(_rngState);
 
@@ -376,6 +409,8 @@ namespace RobloxDPITurbo
 
                     if (dohUri.HostNameType == UriHostNameType.Dns)
                     {
+                        _dohBootstrapHost = dohUri.Host.TrimEnd('.').ToLowerInvariant();
+                        NetworkTools.FlushDnsCacheFast();
                         try
                         {
                             Dns.GetHostAddresses(dohUri.Host);
@@ -574,12 +609,15 @@ namespace RobloxDPITurbo
                     _useDohProxy ? "Açık" : "Kapalı",
                     (_useDohProxy && _enableDohFailover) ? "Açık" : "Kapalı"));
 
-                // Flush DNS cache so stale ISP-poisoned entries are cleared immediately
-                NetworkTools.FlushDnsCache(RaiseLog);
+                // Flush DNS cache so stale ISP-poisoned entries are cleared immediately (preserve bootstrap host if custom DoH hostname used)
+                if (_dohBootstrapHost == null)
+                {
+                    NetworkTools.FlushDnsCache(RaiseLog);
+                }
 
                 if (effective.PrewarmDnsOnStart)
                 {
-                    NetworkTools.PrewarmRobloxDnsAsync(string.Format("{0}:{1}", dnsAddr, dnsPort), RaiseLog);
+                    NetworkTools.PrewarmRobloxDnsAsync(string.Format("{0}:{1}", dnsAddr, dnsPort), _useDohProxy, RaiseLog);
                 }
 
                 return true;
@@ -816,6 +854,12 @@ namespace RobloxDPITurbo
                     continue;
                 }
 
+                string canonicalKey = BuildDnsCacheKey(respBytes);
+                if (!string.IsNullOrEmpty(canonicalKey))
+                {
+                    cacheKey = canonicalKey;
+                }
+
                 if (_dohCache.Count >= 2047 && !_dohCache.ContainsKey(cacheKey))
                 {
                     break;
@@ -909,9 +953,7 @@ namespace RobloxDPITurbo
                 {
                     if (_blockIpv6Dns &&
                         addr.IsOutbound &&
-                        recvLen >= 48 &&
-                        pkt[6] == 17 &&
-                        ReadUInt16BE(pkt, 42) == 53)
+                        IsIpv6UdpDnsPacket(pkt, recvLen))
                     {
                         Interlocked.Increment(ref _ipv6DnsQueriesBlocked);
                         continue;
@@ -997,10 +1039,16 @@ namespace RobloxDPITurbo
                     return;
                 }
 
-                if (_useDohProxy)
+                int dnsOffset = ipHdrLen + 8;
+                int dnsLen = ipTotalLen - dnsOffset;
+                if (IsLocalOrArpaDnsQuery(pkt, dnsOffset, dnsLen))
                 {
-                    int dnsOffset = ipHdrLen + 8;
-                    int dnsLen = ipTotalLen - dnsOffset;
+                    NativeWinDivert.WinDivertSend(_handle, pkt, recvLen, out sentLen, ref addr);
+                    return;
+                }
+
+                if (_useDohProxy && !IsDohBootstrapDnsQuery(pkt, dnsOffset, dnsLen, _dohBootstrapHost))
+                {
                     if (dnsLen >= 12)
                     {
                         uint origSrcIp = ReadUInt32BE(pkt, 12);
@@ -1045,7 +1093,15 @@ namespace RobloxDPITurbo
                 if (IsQuicInitialPacket(pkt, quicOffset, quicLen))
                 {
                     Interlocked.Increment(ref _quicInitialsBlocked);
-                    RaiseLog("[QUIC-DROP] HTTP/3 QUIC engellendi -> hızlı TCP/TLS geçişi");
+                    if (!SuppressVerbosePacketLogs && OnLog != null)
+                    {
+                        int nowQuicTick = Environment.TickCount;
+                        if (unchecked((uint)(nowQuicTick - _lastQuicLogTick)) >= 1500u)
+                        {
+                            _lastQuicLogTick = nowQuicTick;
+                            RaiseLog("[QUIC-DROP] HTTP/3 QUIC engellendi -> hızlı TCP/TLS geçişi");
+                        }
+                    }
                     return;
                 }
             }
@@ -1072,10 +1128,13 @@ namespace RobloxDPITurbo
                     if (sent1 || sent2)
                     {
                         Interlocked.Increment(ref _discordVoiceDesyncs);
-                        RaiseLog(string.Format(
-                            "[DISCORD-RTC] Ses el sıkışma desync (Port: {0}, {1})",
-                            udpDstPort,
-                            _enableDiscordMultiDesync ? "2x TTL=3/4" : "TTL=3"));
+                        if (!SuppressVerbosePacketLogs && OnLog != null)
+                        {
+                            RaiseLog(string.Format(
+                                "[DISCORD-RTC] Ses el sıkışma desync (Port: {0}, {1})",
+                                udpDstPort,
+                                _enableDiscordMultiDesync ? "2x TTL=3/4" : "TTL=3"));
+                        }
                     }
 
                     NativeWinDivert.WinDivertSend(_handle, pkt, recvLen, out sentLen, ref addr);
@@ -1083,7 +1142,7 @@ namespace RobloxDPITurbo
                 }
             }
 
-            if (!isOutbound && !_useDohProxy && udpSrcPort == _targetDnsPort && !BypassDnsSrcPorts[udpDstPort])
+            if (!isOutbound && udpSrcPort == _targetDnsPort && !BypassDnsSrcPorts[udpDstPort])
             {
                 uint srcIp = ReadUInt32BE(pkt, 12);
                 if (srcIp == _targetDnsIpUint)
@@ -1204,7 +1263,7 @@ namespace RobloxDPITurbo
             {
                 uint dstIpUint = ReadUInt32BE(pkt, 16);
                 uint seqNum = ReadUInt32BE(pkt, ipHdrLen + 4);
-                ulong key = (((ulong)dstIpUint << 32) ^ ((ulong)tcpDstPort << 20) ^ seqNum) | 1UL;
+                ulong key = (((ulong)dstIpUint << 32) ^ ((ulong)tcpSrcPort << 16) ^ ((ulong)tcpDstPort << 4) ^ seqNum) | 1UL;
                 int slot = (int)((key ^ (key >> 8)) & 255UL);
                 int nowTick = Environment.TickCount;
                 if (_retransKeys[slot] == key && unchecked((uint)(nowTick - _retransTicks[slot])) <= 2000u)
@@ -1379,7 +1438,7 @@ namespace RobloxDPITurbo
 
                 Interlocked.Increment(ref _tlsHandshakesFragmented);
 
-                if (OnLog != null)
+                if (!SuppressVerbosePacketLogs && OnLog != null)
                 {
                     string targetLabel3 = string.IsNullOrEmpty(domain) ? "(SNI yok)" : domain;
                     RaiseLog(string.Format(
@@ -1442,7 +1501,7 @@ namespace RobloxDPITurbo
                 Interlocked.Increment(ref _httpRequestsFragmented);
             }
 
-            if (OnLog != null)
+            if (!SuppressVerbosePacketLogs && OnLog != null)
             {
                 string targetLabel = string.IsNullOrEmpty(domain) ? "(SNI yok)" : domain;
                 if (usedBadSeq)
@@ -2778,10 +2837,11 @@ namespace RobloxDPITurbo
             replyPkt[26] = 0;
             replyPkt[27] = 0;
 
-            // DNS payload with incoming query Transaction ID
+            // DNS payload with incoming query Transaction ID & 0x20 Question casing preserved
             Buffer.BlockCopy(responseBytes, 0, replyPkt, 28, responseBytes.Length);
             replyPkt[28] = dnsQueryCopy[0];
             replyPkt[29] = dnsQueryCopy[1];
+            CopyQuestionCasingIfMatching(dnsQueryCopy, replyPkt, 28, responseBytes.Length);
 
             WINDIVERT_ADDRESS replyAddr = capturedAddr;
             replyAddr.IsOutbound = false;
@@ -2912,7 +2972,7 @@ namespace RobloxDPITurbo
                     pos++;
                     break;
                 }
-                if ((labelLen & 0xC0) != 0)
+                if ((labelLen & 0xC0) != 0 || pos + 1 + labelLen > query.Length)
                 {
                     return null;
                 }
@@ -2925,7 +2985,298 @@ namespace RobloxDPITurbo
             }
 
             int qSectionLen = (pos + 4) - 12;
-            return Convert.ToBase64String(query, 12, qSectionLen);
+            byte[] norm = new byte[qSectionLen];
+            Buffer.BlockCopy(query, 12, norm, 0, qSectionLen);
+
+            int p = 0;
+            int qNameEnd = pos - 12;
+            while (p < qNameEnd)
+            {
+                byte len = norm[p];
+                if (len == 0)
+                {
+                    break;
+                }
+                p++;
+                for (int c = 0; c < len && p < qNameEnd; c++, p++)
+                {
+                    byte ch = norm[p];
+                    if (ch >= (byte)'A' && ch <= (byte)'Z')
+                    {
+                        norm[p] = (byte)(ch | 0x20);
+                    }
+                }
+            }
+
+            return Convert.ToBase64String(norm);
+        }
+
+        internal static void CopyQuestionCasingIfMatching(byte[] queryBytes, byte[] replyPkt, int dnsPayloadOffset, int dnsPayloadLen)
+        {
+            if (queryBytes == null || replyPkt == null || queryBytes.Length < 17 || dnsPayloadLen < 17)
+            {
+                return;
+            }
+            if (dnsPayloadOffset < 0 || dnsPayloadOffset + dnsPayloadLen > replyPkt.Length)
+            {
+                return;
+            }
+            if (ReadUInt16BE(queryBytes, 4) < 1 || ReadUInt16BE(replyPkt, dnsPayloadOffset + 4) < 1)
+            {
+                return;
+            }
+
+            int qPos = 12;
+            int rPos = dnsPayloadOffset + 12;
+            int rEnd = dnsPayloadOffset + dnsPayloadLen;
+
+            while (qPos < queryBytes.Length && rPos < rEnd)
+            {
+                byte qLen = queryBytes[qPos];
+                byte rLen = replyPkt[rPos];
+                if (qLen != rLen)
+                {
+                    return;
+                }
+                if (qLen == 0)
+                {
+                    qPos++;
+                    rPos++;
+                    break;
+                }
+                if ((qLen & 0xC0) != 0 || qPos + 1 + qLen > queryBytes.Length || rPos + 1 + rLen > rEnd)
+                {
+                    return;
+                }
+
+                for (int i = 1; i <= qLen; i++)
+                {
+                    byte qb = queryBytes[qPos + i];
+                    byte rb = replyPkt[rPos + i];
+                    byte ql = (qb >= (byte)'A' && qb <= (byte)'Z') ? (byte)(qb | 0x20) : qb;
+                    byte rl = (rb >= (byte)'A' && rb <= (byte)'Z') ? (byte)(rb | 0x20) : rb;
+                    if (ql != rl)
+                    {
+                        return;
+                    }
+                }
+
+                qPos += 1 + qLen;
+                rPos += 1 + rLen;
+            }
+
+            if (qPos + 4 > queryBytes.Length || rPos + 4 > rEnd)
+            {
+                return;
+            }
+
+            for (int t = 0; t < 4; t++)
+            {
+                if (queryBytes[qPos + t] != replyPkt[rPos + t])
+                {
+                    return;
+                }
+            }
+
+            int qNameWireLen = qPos - 12;
+            if (qNameWireLen > 0)
+            {
+                Buffer.BlockCopy(queryBytes, 12, replyPkt, dnsPayloadOffset + 12, qNameWireLen);
+            }
+        }
+
+        internal static bool IsIpv6UdpDnsPacket(byte[] pkt, uint recvLen)
+        {
+            if (pkt == null || recvLen < 48 || (pkt[0] >> 4) != 6)
+            {
+                return false;
+            }
+
+            byte nextHeader = pkt[6];
+            int offset = 40;
+            for (int hop = 0; hop < 6 && offset < (int)recvLen; hop++)
+            {
+                if (nextHeader == 17)
+                {
+                    if (offset + 8 > (int)recvLen)
+                    {
+                        return false;
+                    }
+                    return ReadUInt16BE(pkt, offset + 2) == 53;
+                }
+
+                if (nextHeader == 0 || nextHeader == 43 || nextHeader == 60)
+                {
+                    if (offset + 2 > (int)recvLen)
+                    {
+                        return false;
+                    }
+                    int extLen = (pkt[offset + 1] + 1) * 8;
+                    nextHeader = pkt[offset];
+                    offset += extLen;
+                }
+                else if (nextHeader == 44)
+                {
+                    if (offset + 8 > (int)recvLen)
+                    {
+                        return false;
+                    }
+                    ushort fragOff = ReadUInt16BE(pkt, offset + 2);
+                    if ((fragOff & 0xFFF8) != 0)
+                    {
+                        return false;
+                    }
+                    nextHeader = pkt[offset];
+                    offset += 8;
+                }
+                else if (nextHeader == 51)
+                {
+                    if (offset + 2 > (int)recvLen)
+                    {
+                        return false;
+                    }
+                    int ahLen = (pkt[offset + 1] + 2) * 4;
+                    nextHeader = pkt[offset];
+                    offset += ahLen;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool IsLocalOrArpaDnsQuery(byte[] pkt, int dnsOffset, int dnsLen)
+        {
+            if (pkt == null || dnsOffset < 0 || dnsLen < 17 || dnsOffset + dnsLen > pkt.Length)
+            {
+                return false;
+            }
+
+            if (ReadUInt16BE(pkt, dnsOffset + 4) != 1)
+            {
+                return false;
+            }
+
+            int pos = dnsOffset + 12;
+            int end = dnsOffset + dnsLen;
+            int labelCount = 0;
+            int lastLabelPos = -1;
+            int lastLabelLen = 0;
+
+            while (pos < end)
+            {
+                byte len = pkt[pos];
+                if (len == 0)
+                {
+                    pos++;
+                    break;
+                }
+                if ((len & 0xC0) != 0 || pos + 1 + len >= end)
+                {
+                    return false;
+                }
+
+                labelCount++;
+                lastLabelPos = pos + 1;
+                lastLabelLen = len;
+                pos += 1 + len;
+            }
+
+            if (labelCount <= 0)
+            {
+                return false;
+            }
+
+            // Single-label unqualified local hostnames (e.g. router, desktop-pc, wpad)
+            if (labelCount == 1)
+            {
+                return true;
+            }
+
+            return DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "local") ||
+                   DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "lan") ||
+                   DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "home") ||
+                   DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "internal") ||
+                   DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "localdomain") ||
+                   DnsLabelEqualsAsciiIgnoreCase(pkt, lastLabelPos, lastLabelLen, "arpa");
+        }
+
+        internal static bool IsDohBootstrapDnsQuery(byte[] pkt, int dnsOffset, int dnsLen, string lowerHost)
+        {
+            if (string.IsNullOrEmpty(lowerHost) || pkt == null || dnsOffset < 0 || dnsLen < 17 || dnsOffset + dnsLen > pkt.Length)
+            {
+                return false;
+            }
+
+            int pos = dnsOffset + 12;
+            int end = dnsOffset + dnsLen;
+            int hostIdx = 0;
+            bool firstLabel = true;
+
+            while (pos < end)
+            {
+                byte len = pkt[pos];
+                if (len == 0)
+                {
+                    return hostIdx == lowerHost.Length;
+                }
+                if ((len & 0xC0) != 0 || pos + 1 + len >= end)
+                {
+                    return false;
+                }
+
+                if (!firstLabel)
+                {
+                    if (hostIdx >= lowerHost.Length || lowerHost[hostIdx] != '.')
+                    {
+                        return false;
+                    }
+                    hostIdx++;
+                }
+                firstLabel = false;
+
+                if (hostIdx + len > lowerHost.Length)
+                {
+                    return false;
+                }
+
+                pos++;
+                for (int i = 0; i < len; i++)
+                {
+                    byte b = pkt[pos + i];
+                    char c = (char)((b >= (byte)'A' && b <= (byte)'Z') ? (b | 0x20) : b);
+                    if (c != lowerHost[hostIdx + i])
+                    {
+                        return false;
+                    }
+                }
+
+                pos += len;
+                hostIdx += len;
+            }
+
+            return false;
+        }
+
+        private static bool DnsLabelEqualsAsciiIgnoreCase(byte[] buf, int offset, int len, string lowerExpected)
+        {
+            if (len != lowerExpected.Length || offset < 0 || offset + len > buf.Length)
+            {
+                return false;
+            }
+            for (int i = 0; i < len; i++)
+            {
+                byte b = buf[offset + i];
+                char c = (char)((b >= (byte)'A' && b <= (byte)'Z') ? (b | 0x20) : b);
+                if (c != lowerExpected[i])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool SkipDnsName(byte[] buf, ref int pos, int end)

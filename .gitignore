@@ -10,6 +10,10 @@ obj/
 bin/
 .vs/
 
+# Runtime user state
+settings.json
+doh_cache.txt
+
 # OS metadata
 Thumbs.db
 Desktop.ini

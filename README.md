@@ -33,7 +33,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 Çoğu kullanıcıya "en sert / en agresif" DPI ayarını açmak cazip gelse de, her ISS kısıtlaması aynı düzeyde müdahale gerektirmez:
 
-- **Gereksiz paket yükünü sıfırlar:** Yalnızca hedef sitelere dokunan **`Sadece Oyun & Ses [Saf SNI]`** veya **`Saf Parçalama`** yöntemleri sahte paket enjekte etmediği ve tüm trafiği DoH proxy'e yönlendirmediği için oyun hızında ve ping/jitter değerlerinde **`%0 Hız Etkisi`** sağlar.
+- **Gereksiz paket yükünü sıfırlar:** Yalnızca hedef sitelere dokunan **`Sadece Oyun & Ses [Seçili Siteler]`** veya **`Saf Parçalama`** yöntemleri genel internet trafiğinize müdahale etmediği ve tüm trafiği DoH proxy'e yönlendirmediği için oyun hızında ve ping/jitter değerlerinde **`%0 Hız Etkisi`** sağlar.
 - **Banka, e-Devlet ve Anti-Cheat trafiğine dokunmaz:** `lists\exclude_whitelist.txt` hariç tutma listesi sayesinde Türk bankaları, `turkiye.gov.tr` (e-Devlet) ve anti-cheat/oyun başlatıcı alan adları **5 profilin tamamında** hiçbir sahte paket veya parçalama uygulanmadan doğrudan iletilir.
 - **Doğru ayarı teknik terim bilmeden bulur:** "Auto-TTL", "BadSeq" veya "Port 5353" kavramlarını bilmenize gerek kalmadan **VeloDPI**, en hafiften en güçlüye doğru sırayla dener ve temiz çalışan ilk ayarda durur.
 
@@ -45,12 +45,12 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 | Kademe | Yöntem & Profil | Hız Etkisi | DNS / DoH & QUIC | Teknik Davranış |
 | :--- | :--- | :--- | :--- | :--- |
-| **Kademe 1** | `Sadece Oyun & Ses [Saf SNI]` | **`%0 Hız Etkisi (En Hafif)`** | Seçili DNS *(QUIC açık)* | Yalnızca Roblox/Discord alan adlarına dokunur (`FilteredRobloxDiscord`); whitelist + diğer tüm siteler ham hızda kalır. |
+| **Kademe 1** | `Sadece Oyun & Ses [Seçili Siteler]` | **`%0 Hız Etkisi (En Hafif)`** | Seçili DNS *(QUIC açık)* | Yalnızca Roblox/Discord alan adlarına dokunur (`FilteredRobloxDiscord`); whitelist + diğer tüm siteler ham hızda kalır. |
 | **Kademe 2** | `Saf Parçalama [Sahte Paketsiz]` | **`%0 Hız Etkisi (Çok Hafif)`** | Seçili DNS + QUIC→TCP | Sahte paket göndermeden Dinamik Mid-SNI / ters parçalama + pasif DPI engelleme + QUIC hızlı TCP geçişi uygular. |
 | **Kademe 3** | `Akıllı Otomatik [Auto-TTL]` | **`Sıfır Takılma (Dengeli)`** | Seçili DNS + QUIC→TCP | Gelen `SYN+ACK` TTL değerinden dinamik Auto-TTL (`1-4-10`) hesaplayarak Dinamik Gerçekçi Sahte TLS + Mid-SNI parçalar. |
 | **Kademe 4** | `Auto-TTL + Port 5353 DNS` | **`Dengeli (Port 5353)`** | `OpenDNS 208.67.222.222:5353` + QUIC→TCP | 53. UDP portunu yönlendiren veya zehirleyen ISS'ler için Auto-TTL motorunu alternatif **5353** DNS portuyla birleştirir. |
 | **Kademe 5** | `Superonline BadSeq + 3'lü Parça` | **`Tam Güç (Katı ISS)`** | `AdGuard 94.140.14.140:5353` + QUIC→TCP | `SeqNum - 10000` BadSeq Dinamik Gerçekçi Sahte TLS paketi + 3'lü Dinamik ters TLS parçalama + eşit uzunluklu HTTP `Host` dönüşümü uygular. |
-| **Kademe 6** | `Tam Kalkan [BadSeq + Şifreli DoH]` | **`Maksimum Kalkan (DoH)`** | `DoH HTTPS (1.1.1.1 + Oto-Yedek)` + QUIC→TCP | En sert ISS filtreleri için `SuperonlineBadSeq` motorunu **Çoklu Yedekli Şifreli DoH Proxy (`Cloudflare → Quad9 → AdGuard → Google`)** ve IPv6 DNS korumasıyla eşleştirir. |
+| **Kademe 6** | `Tam Kalkan [BadSeq + Şifreli DoH]` | **`Maksimum Kalkan (DoH)`** | `DoH HTTPS (1.1.1.1 + Oto-Yedek)` + QUIC→TCP | En sert ISS filtreleri için `SuperonlineBadSeq` motorunu **Çoklu Yedekli Şifreli DoH Proxy (`Cloudflare → AdGuard → Google → OpenDNS`)** ve IPv6 DNS korumasıyla eşleştirir. |
 
 ### Sihirbazın Öne Çıkan Akıllı Özellikleri
 - **⚡ Erken Durdurma (`İlk geçen en hafif ayarda dur`):** Varsayılan olarak işaretlidir (`StopOnFirstPass`). 4 hedefin tamamından temiz geçen en hafif kademede taramayı durdurur, kazanan satırı vurgular; profil, DNS/DoH, QUIC, Dinamik Sahte TLS, Whitelist ve 2x Discord UDP Desync ayarlarını otomatik uygulayıp **Ağ/ISS Parmak İzi Hafızası**na kaydeder ve motoru başlatır.
@@ -81,7 +81,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 ### Çekirdek DPI Motoru, Şifreli Ağ Katmanı & Tanı Araçları
 - **🎲 Dinamik Mid-SNI Bölme (Anti-Parmak İzi):** TLS `ClientHello` paketlerindeki SNI alan adı orta noktasını (`sniOffset + sniLen / 2`) her bağlantıda zero-allocation `xorshift32` ile `±2` bayt rastgele kaydırarak hem 2'li hem de `Superonline BadSeq` 3'lü ters parçalamada paket boyutu parmak izi tespitini önler.
 - **🔥 `Superonline / Agresif Mod [BadSeq + 3'lü Parça]`:** `SeqNum = origSeq - 10000` (`TTL=128`, ekstra TCP option baytı olmadan) `DynamicFakeTls` destekli sahte paket + **3'lü Dinamik ters parçalama** + Port 80 HTTP için **eşit bayt uzunluklu** in-place `Host` dönüşümü uygular.
-- **🔐 Dahili Çoklu Yedekli Şifreli DoH Proxy & Özel DNS (`IP:Port`):** Giden UDP 53 sorgularını WinDivert düzeyinde yakalar; sıcak önbellek (`doh_cache.txt`) ve **`Cloudflare` (`1.1.1.1`) → `Quad9` (`dns.quad9.net`) → `AdGuard` (`dns.adguard-dns.com`) → `Google` (`dns.google`)** HTTPS oto-failover havuzuyla kesintisiz şifreli çözümleme sunar.
+- **🔐 Dahili Çoklu Yedekli Şifreli DoH Proxy & Özel DNS (`IP:Port`):** Giden UDP 53 sorgularını WinDivert düzeyinde yakalar (yerel LAN/ARPA sorgularını koruyarak); sıcak önbellek (`doh_cache.txt`, 0x20 büyük/küçük harf uyumlu) ve DNS önyüklemesi gerektirmeyen IP tabanlı **`Cloudflare` (`1.1.1.1`) → `AdGuard` (`94.140.14.140`) → `Google` (`8.8.8.8`) → `OpenDNS` (`208.67.222.222`) → `Cloudflare` (`1.0.0.1`)** HTTPS oto-failover havuzuyla kesintisiz şifreli çözümleme sunar.
 - **⚡ QUIC (UDP 443) Engelleme → Hızlı TCP Geçişi & IPv6 DNS Koruması:** RFC 9000 QUIC Initial (`>= 1200` bayt) paketlerini düşürerek anında TCP/TLS 443 geçişi sağlar; çift yığınlı bağlantılarda giden IPv6 UDP/53 DNS sızıntılarını çekirdekte engeller.
 - **🎮 Gelişmiş Oyun Modu v2 & Küresel Kısayollar (`Ctrl+Shift+D`, `Ctrl+Shift+O`):** `RobloxPlayerBeta` / `RobloxStudioBeta` / `Discord` / `DiscordPTB` / `DiscordCanary` süreçlerini algılayarak motoru otomatik başlatır; isteğe bağlı 15 sn kapanma sonrası otomatik durdurma sunar.
 - **🛰️ Canlı Roblox UDMUX Bölge, Uzak Sunucu Uyarısı & 1-Click Tanı:** AS22697 `128.116.*.*` alt ağlarında Avrupa (**Frankfurt DE**, **Amsterdam NL**, **Londra UK**, **Varşova PL**, **Paris FR**) ve Avrupa dışı sunucuları ayırt eder; **İstanbul CDN**, **Frankfurt**, **Amsterdam**, **Londra** ve **Discord Gateway** ping/jitter ölçer, çakışmaları (`GoodbyeDPI`, `winws`, `Cloudflare WARP`, `Kaspersky`) raporlar ve geri alınabilir Windows ağ ince ayarı + **`🛡️ Defender İstisna Rehberi`** sunar.
@@ -113,7 +113,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 ## 🖥️ Arayüz Özellikleri (4 Sekmeli Karanlık Panel + Kompakt Görünüm)
 
-- **Üst Başlık, Kompakt Görünüm & Hızlı Sihirbaz:** **`◱ Basit`** (`◱ Basit Görünüm` ↔ **`◰ Gelişmiş`** `460x325` / `940x620+`), **`✨ En Hafif Ayar`** tek tık sihirbaz düğmesi, 5 profil ve **9 varsayılan DNS/DoH** seçicisi (*Cloudflare, Quad9, AdGuard, AdGuard 5353, OpenDNS 5353 + Cloudflare/Quad9/AdGuard/Google Şifreli DoH Proxy*), özel `IP:Port` DNS butonu, canlı çalışma sayacı ve **`MOTORU BAŞLAT`** denetimi.
+- **Üst Başlık, Kompakt Görünüm & Hızlı Sihirbaz:** **`◱ Basit`** (`◱ Basit Görünüm` ↔ **`◰ Gelişmiş`** `460x325` / `940x620+`), **`✨ En Hafif Ayar`** tek tık sihirbaz düğmesi, 5 profil ve **9 varsayılan DNS/DoH** seçicisi (*Cloudflare, Quad9, AdGuard, AdGuard 5353, OpenDNS 5353 + Cloudflare/OpenDNS/AdGuard/Google Şifreli DoH Proxy*), özel `IP:Port` DNS butonu, canlı çalışma sayacı ve **`MOTORU BAŞLAT`** denetimi.
 - **4 Canlı Telemetri Kartı:** `tr.rbxcdn.com CDN Ping` *(IP, DNS, **Kayıp `% Loss`**, **TCP Tekrar `TcpRetransmissions`** ve canlı **Ping Sparkline** grafiği)*, `Parçalanan TLS (SNI)` *(ve Dinamik SNI / Whitelist durumu)*, `Yönlendirilen DNS` *(anlık `KB/s • pkt/s` hızı, canlı **Hız Sparkline** grafiği + `IPv6` / `RTC` / `QUIC` / DoH failover durumu)*, `Son Yakalanan Alan Adı` *(ve canlı Roblox UDMUX Oyun Sunucusu Bölge, Ping & Uzak Sunucu uyarısı)*.
 - **1. Sekme — `1. Canlı Paket & Motor Günlüğü`:** Gerçek zamanlı olay akışı (`[SAĞLIK]`, `[AĞ HAFIZASI]`, `[OTO-YÜKSELTME]`, `[DoH-YEDEK]`, `[OTO-ONARIM]`, `[UYARI]`, `[OYUN MODU]`), **`Günlüğü Temizle`** ve **`DNS Önbelleğini Temizle & Isıt`** düğmeleri.
 - **2. Sekme — `2. DNS & CDN Hız Testi`:** DNS sağlayıcılarını `www.roblox.com` ve `tr.rbxcdn.com` üzerinde canlı UDP DNS + ICMP Ping + **Jitter** ile karşılaştırır; **`⚡ Oto-Optimize`** ile en hızlı DNS'i otomatik uygular.
@@ -125,7 +125,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 ## 🛠️ Kaynak Koddan Derleme & SHA-256 Bütünlük Doğrulaması
 
-`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(v2.0.0 resmi ikili SHA-256: `739E0CD227EE9E16518071DDEADD30B86916F3EA281D76C76C40983657B57D14` • `294,912` bayt)*:
+`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `544983CE69A03534B7EA5C2C96D81CBB38BEBD9A51970E78FE8F4A7154AFC49F` • `301,568` bayt)*:
 
 ```cmd
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe ^

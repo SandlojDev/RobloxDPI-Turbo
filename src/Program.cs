@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -8,6 +9,16 @@ namespace RobloxDPITurbo
     internal static class Program
     {
         private const string SingleInstanceMutexName = @"Global\RobloxDPITurbo_SingleInstance";
+        internal const string ShowExistingMessageName = "VeloDPI_ShowExistingInstance_Msg";
+        private static readonly IntPtr HwndBroadcast = new IntPtr(0xFFFF);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        internal static readonly uint ShowExistingInstanceMsg = RegisterWindowMessage(ShowExistingMessageName);
 
         [STAThread]
         private static void Main(string[] args)
@@ -30,11 +41,27 @@ namespace RobloxDPITurbo
                     instanceMutex.Dispose();
                 }
 
-                MessageBox.Show(
-                    "RobloxDPI Turbo zaten çalışıyor!\nLütfen sistem tepsisini (sağ alt saat yanındaki kalkan simgesi) kontrol edin.",
-                    "RobloxDPI Turbo",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
+                bool signalled = false;
+                if (ShowExistingInstanceMsg != 0)
+                {
+                    try
+                    {
+                        signalled = PostMessage(HwndBroadcast, ShowExistingInstanceMsg, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    catch
+                    {
+                        signalled = false;
+                    }
+                }
+
+                if (!signalled)
+                {
+                    MessageBox.Show(
+                        "VeloDPI zaten çalışıyor!\nLütfen sistem tepsisini (sağ alt saat yanındaki kalkan simgesi) kontrol edin.",
+                        "VeloDPI",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
                 return;
             }
 

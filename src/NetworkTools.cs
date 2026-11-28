@@ -153,6 +153,9 @@ namespace RobloxDPITurbo
         private const string TcpipInterfacesRegPath = @"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
         private static readonly object RngLock = new object();
         private static readonly Random Rng = new Random();
+        private static readonly Regex PathSanitizeRegex = new Regex(@"[A-Za-z]:\\[^\s""'<>|\)]+", RegexOptions.Compiled);
+        private static readonly Regex RobloxConnectRegex = new Regex(@"Connecting to (?:UDMUX server )?(\d+\.\d+\.\d+\.\d+):(\d+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex RobloxDisconnectRegex = new Regex(@"Disconnect(?:ed|ing)?\s+from|Connection\s+lost|Destroying\s+NetworkClient|Replicator\s+destroyed", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private sealed class ProgressiveTierEntry
         {
@@ -462,6 +465,15 @@ namespace RobloxDPITurbo
                 return row;
             }
 
+            if (IsBogonOrPrivateIpv4(resolvedIp))
+            {
+                row.ResolvedIp = resolvedIp;
+                row.DnsMs = dnsMs;
+                row.Success = false;
+                row.StatusText = "DNS Zehirli / Geçersiz IP";
+                return row;
+            }
+
             row.Success = true;
             row.ResolvedIp = resolvedIp;
             row.DnsMs = dnsMs;
@@ -658,6 +670,29 @@ namespace RobloxDPITurbo
 
             Task.WaitAll(tasks);
 
+            // Collect clean reference first-octets & ping baseline from non-standard Port 5353 resolvers to detect ISP UDP-53 hijacking
+            HashSet<byte> trustedFirstOctets = new HashSet<byte>();
+            int minPort5353Ping = int.MaxValue;
+            for (int i = 0; i < count; i++)
+            {
+                DnsBenchmarkRow refRow = rows[i];
+                if (refRow != null &&
+                    refRow.Success &&
+                    !string.IsNullOrEmpty(refRow.DnsIp) &&
+                    refRow.DnsIp.EndsWith(":5353", StringComparison.Ordinal))
+                {
+                    IPAddress refIp;
+                    if (IPAddress.TryParse(refRow.ResolvedIp, out refIp) && refIp.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        trustedFirstOctets.Add(refIp.GetAddressBytes()[0]);
+                    }
+                    if (refRow.PingMs.HasValue && refRow.PingMs.Value < minPort5353Ping)
+                    {
+                        minPort5353Ping = refRow.PingMs.Value;
+                    }
+                }
+            }
+
             DnsBenchmarkRow best = null;
             int bestScore = int.MaxValue;
 
@@ -682,6 +717,26 @@ namespace RobloxDPITurbo
                 {
                     int jitter = r.JitterMs.HasValue ? r.JitterMs.Value : 0;
                     int score = r.DnsMs.Value + r.PingMs.Value + jitter;
+
+                    // Penalize suspiciously local Port-53 responses that disagree with Port-5353 CDN prefixes
+                    if (trustedFirstOctets.Count > 0 &&
+                        !string.IsNullOrEmpty(r.DnsIp) &&
+                        !r.DnsIp.EndsWith(":5353", StringComparison.Ordinal))
+                    {
+                        IPAddress candIp;
+                        if (IPAddress.TryParse(r.ResolvedIp, out candIp) && candIp.AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            byte firstOct = candIp.GetAddressBytes()[0];
+                            if (!trustedFirstOctets.Contains(firstOct) &&
+                                r.PingMs.Value <= 4 &&
+                                minPort5353Ping != int.MaxValue &&
+                                minPort5353Ping >= 12)
+                            {
+                                score += 500;
+                            }
+                        }
+                    }
+
                     if (score < bestScore)
                     {
                         bestScore = score;
@@ -896,7 +951,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     1,
                     DpiMode.FilteredRobloxDiscord,
-                    "Kademe 1: Sadece Oyun & Ses [Saf SNI]",
+                    "Kademe 1: Sadece Oyun & Ses [Seçili Siteler]",
                     "%0 Hız Etkisi (En Hafif)",
                     userDnsSpec,
                     false,
@@ -970,6 +1025,7 @@ namespace RobloxDPITurbo
 
             StrategyTestRow bestRow = null;
             string excludePath = ResolveFilePathInAppOrCwd(Path.Combine("lists", "exclude_whitelist.txt"));
+            string tempProbeListPath = EnsureCompleteProbeBlacklistPath(blacklistPath);
             int prevDnsRefreshTimeout = ServicePointManager.DnsRefreshTimeout;
 
             try
@@ -1012,6 +1068,7 @@ namespace RobloxDPITurbo
                         row.DnsSummary));
 
                     DpiEngine tempEngine = new DpiEngine();
+                    tempEngine.SuppressVerbosePacketLogs = true;
                     bool started = false;
                     try
                     {
@@ -1027,7 +1084,7 @@ namespace RobloxDPITurbo
                         cfg.Mode = tier.Mode;
                         cfg.DnsIpv4 = tierDnsAddr.ToString();
                         cfg.DnsPort = (ushort)tierDnsPort;
-                        cfg.BlacklistFilePath = blacklistPath;
+                        cfg.BlacklistFilePath = !string.IsNullOrEmpty(tempProbeListPath) ? tempProbeListPath : blacklistPath;
                         cfg.PrewarmDnsOnStart = false;
                         cfg.BlockIpv6Dns = true;
                         cfg.EnableDiscordRtcFix = true;
@@ -1112,6 +1169,11 @@ namespace RobloxDPITurbo
             }
             finally
             {
+                if (!string.IsNullOrEmpty(tempProbeListPath) &&
+                    !string.Equals(tempProbeListPath, blacklistPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(tempProbeListPath); } catch { }
+                }
                 try
                 {
                     ServicePointManager.DnsRefreshTimeout = prevDnsRefreshTimeout;
@@ -1261,36 +1323,63 @@ namespace RobloxDPITurbo
                     return info;
                 }
 
-                FileInfo newest = files[0];
-                for (int i = 1; i < files.Length; i++)
+                Array.Sort(files, delegate(FileInfo a, FileInfo b)
                 {
-                    if (files[i].LastWriteTimeUtc > newest.LastWriteTimeUtc)
+                    return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc);
+                });
+
+                DateTime utcNow = DateTime.UtcNow;
+                Match selectedMatch = null;
+                bool sawDisconnectedSession = false;
+                int inspected = 0;
+
+                for (int i = 0; i < files.Length && inspected < 4; i++)
+                {
+                    FileInfo candidate = files[i];
+                    if (candidate == null)
                     {
-                        newest = files[i];
+                        continue;
                     }
+                    if ((utcNow - candidate.LastWriteTimeUtc).TotalHours > 4.0)
+                    {
+                        break;
+                    }
+                    inspected++;
+
+                    string tailText = ReadFileTailUtf8(candidate.FullName, 65536);
+                    if (string.IsNullOrEmpty(tailText))
+                    {
+                        continue;
+                    }
+
+                    MatchCollection matches = RobloxConnectRegex.Matches(tailText);
+                    if (matches.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    Match lastInFile = matches[matches.Count - 1];
+                    int afterIdx = lastInFile.Index + lastInFile.Length;
+                    if (afterIdx < tailText.Length && RobloxDisconnectRegex.IsMatch(tailText.Substring(afterIdx)))
+                    {
+                        sawDisconnectedSession = true;
+                        continue;
+                    }
+
+                    selectedMatch = lastInFile;
+                    break;
                 }
 
-                string tailText = ReadFileTailUtf8(newest.FullName, 65536);
-                if (string.IsNullOrEmpty(tailText))
+                if (selectedMatch == null)
                 {
-                    info.StatusText = "Roblox oturum günlüğü boş.";
+                    info.StatusText = sawDisconnectedSession
+                        ? "Oyun sunucusu bağlantısı sonlandı (lobide bekleniyor)."
+                        : "Aktif bir Roblox oyun sunucusu bağlantısı algılanmadı.";
                     return info;
                 }
 
-                MatchCollection matches = Regex.Matches(
-                    tailText,
-                    @"Connecting to (?:UDMUX server )?(\d+\.\d+\.\d+\.\d+):(\d+)",
-                    RegexOptions.IgnoreCase);
-
-                if (matches.Count == 0)
-                {
-                    info.StatusText = "Aktif bir Roblox oyun sunucusu bağlantısı algılanmadı.";
-                    return info;
-                }
-
-                Match lastMatch = matches[matches.Count - 1];
-                string ipStr = lastMatch.Groups[1].Value;
-                string portStr = lastMatch.Groups[2].Value;
+                string ipStr = selectedMatch.Groups[1].Value;
+                string portStr = selectedMatch.Groups[2].Value;
 
                 IPAddress parsedIp;
                 int parsedPort;
@@ -1926,6 +2015,11 @@ namespace RobloxDPITurbo
 
         public static Task PrewarmRobloxDnsAsync(string dnsServerIp, Action<string> logger = null)
         {
+            return PrewarmRobloxDnsAsync(dnsServerIp, false, logger);
+        }
+
+        public static Task PrewarmRobloxDnsAsync(string dnsServerIp, bool useDohProxy, Action<string> logger = null)
+        {
             string targetDns = string.IsNullOrEmpty(dnsServerIp) ? "1.1.1.1" : dnsServerIp.Trim();
 
             return Task.Factory.StartNew(delegate
@@ -1941,38 +2035,79 @@ namespace RobloxDPITurbo
 
                 List<string> domains = BuildRobloxPrewarmDomainList();
                 int warmed = 0;
-                SafeLog(logger, string.Format("[DNS Isıtma] {0} Roblox/CDN alan adı ({1}) ısıtılıyor...", domains.Count, targetDns));
+                SafeLog(logger, string.Format(
+                    "[DNS Isıtma] {0} Roblox/CDN alan adı ({1}) ısıtılıyor...",
+                    domains.Count,
+                    useDohProxy ? "Şifreli DoH" : targetDns));
 
-                List<Task> tasks = new List<Task>(domains.Count);
-                for (int i = 0; i < domains.Count; i++)
+                int workerCount = useDohProxy ? 6 : domains.Count;
+                if (workerCount > domains.Count)
                 {
-                    string domain = domains[i];
-                    tasks.Add(Task.Factory.StartNew(delegate
-                    {
-                        string ip;
-                        int ms;
-                        string err;
-                        if (QueryDnsARecord(dnsAddr, dnsPort, domain, 600, out ip, out ms, out err))
-                        {
-                            Interlocked.Increment(ref warmed);
-                        }
-
-                        // Also touch system resolver briefly so OS dnscache stores the entry
-                        try
-                        {
-                            IAsyncResult ar = Dns.BeginGetHostAddresses(domain, null, null);
-                            if (ar.AsyncWaitHandle.WaitOne(500))
-                            {
-                                Dns.EndGetHostAddresses(ar);
-                            }
-                        }
-                        catch
-                        {
-                        }
-                    }));
+                    workerCount = domains.Count;
                 }
 
-                Task.WaitAll(tasks.ToArray());
+                int nextIdx = -1;
+                Task[] tasks = new Task[workerCount];
+                for (int w = 0; w < workerCount; w++)
+                {
+                    tasks[w] = Task.Factory.StartNew(delegate
+                    {
+                        while (true)
+                        {
+                            int idx = Interlocked.Increment(ref nextIdx);
+                            if (idx >= domains.Count)
+                            {
+                                break;
+                            }
+
+                            string domain = domains[idx];
+                            if (useDohProxy)
+                            {
+                                // Resolve via OS resolver -> intercepted by WinDivert DoH proxy, warming both _dohCache and dnscache without plaintext UDP 53 leaks
+                                try
+                                {
+                                    IAsyncResult ar = Dns.BeginGetHostAddresses(domain, null, null);
+                                    if (ar.AsyncWaitHandle.WaitOne(1400))
+                                    {
+                                        IPAddress[] addrs = Dns.EndGetHostAddresses(ar);
+                                        if (addrs != null && addrs.Length > 0)
+                                        {
+                                            Interlocked.Increment(ref warmed);
+                                        }
+                                    }
+                                }
+                                catch
+                                {
+                                }
+                            }
+                            else
+                            {
+                                string ip;
+                                int ms;
+                                string err;
+                                if (QueryDnsARecord(dnsAddr, dnsPort, domain, 600, out ip, out ms, out err) && !IsBogonOrPrivateIpv4(ip))
+                                {
+                                    Interlocked.Increment(ref warmed);
+                                }
+
+                                // Also touch system resolver briefly so OS dnscache stores the redirected entry
+                                try
+                                {
+                                    IAsyncResult ar = Dns.BeginGetHostAddresses(domain, null, null);
+                                    if (ar.AsyncWaitHandle.WaitOne(500))
+                                    {
+                                        Dns.EndGetHostAddresses(ar);
+                                    }
+                                }
+                                catch
+                                {
+                                }
+                            }
+                        }
+                    });
+                }
+
+                Task.WaitAll(tasks);
                 SafeLog(logger, string.Format("[DNS Isıtma] Tamamlandı ({0}/{1} alan adı hazır).", warmed, domains.Count));
             });
         }
@@ -3178,16 +3313,153 @@ namespace RobloxDPITurbo
             }
         }
 
+        public static bool QuickCheckHttpsConnectivity(int timeoutMs = 2500)
+        {
+            string[] probeUrls = new string[]
+            {
+                "https://www.roblox.com",
+                "https://discord.com"
+            };
+
+            for (int i = 0; i < probeUrls.Length; i++)
+            {
+                int statusCode;
+                string body;
+                int elapsedMs;
+                string err;
+                bool ok = TryHttpRequest(probeUrls[i], "HEAD", null, timeoutMs, false, out statusCode, out body, out elapsedMs, out err, true);
+                if (ok || (statusCode >= 200 && statusCode < 500 && statusCode != 451))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool IsBogonOrPrivateIpv4(string ipStr)
+        {
+            if (string.IsNullOrEmpty(ipStr))
+            {
+                return true;
+            }
+
+            IPAddress addr;
+            if (!IPAddress.TryParse(ipStr, out addr) || addr.AddressFamily != AddressFamily.InterNetwork)
+            {
+                return true;
+            }
+
+            byte[] b = addr.GetAddressBytes();
+            if (b.Length != 4)
+            {
+                return true;
+            }
+
+            // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8, >=224.0.0.0 (Multicast/Reserved)
+            if (b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224)
+            {
+                return true;
+            }
+            // 100.64.0.0/10 (Carrier-Grade NAT / ISP internal sinkhole)
+            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127)
+            {
+                return true;
+            }
+            // 169.254.0.0/16 (Link-local)
+            if (b[0] == 169 && b[1] == 254)
+            {
+                return true;
+            }
+            // 172.16.0.0/12
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+            {
+                return true;
+            }
+            // 192.168.0.0/16, 192.0.0.0/24, 192.0.2.0/24
+            if (b[0] == 192 && (b[1] == 168 || (b[1] == 0 && (b[2] == 0 || b[2] == 2))))
+            {
+                return true;
+            }
+            // 198.18.0.0/15, 198.51.100.0/24
+            if (b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100)))
+            {
+                return true;
+            }
+            // 203.0.113.0/24
+            if (b[0] == 203 && b[1] == 0 && b[2] == 113)
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static string EnsureCompleteProbeBlacklistPath(string blacklistPath)
+        {
+            string resolved = blacklistPath;
+            if (string.IsNullOrEmpty(resolved) || !File.Exists(resolved))
+            {
+                resolved = ResolveFilePathInAppOrCwd(Path.Combine("lists", "roblox_discord_only.txt"));
+            }
+
+            HashSet<string> existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+            {
+                try
+                {
+                    string[] lines = File.ReadAllLines(resolved, Encoding.UTF8);
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        string t = lines[i] != null ? lines[i].Trim() : string.Empty;
+                        if (t.Length > 0 && t[0] != '#')
+                        {
+                            existing.Add(t);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            string[] requiredProbeRoots = new string[] { "roblox.com", "rbxcdn.com", "discord.com" };
+            bool allPresent = true;
+            for (int i = 0; i < requiredProbeRoots.Length; i++)
+            {
+                if (!existing.Contains(requiredProbeRoots[i]))
+                {
+                    allPresent = false;
+                    existing.Add(requiredProbeRoots[i]);
+                }
+            }
+
+            if (allPresent && !string.IsNullOrEmpty(resolved) && File.Exists(resolved))
+            {
+                return resolved;
+            }
+
+            try
+            {
+                string tempFile = Path.Combine(Path.GetTempPath(), "VeloDPI_ProbeList_" + Guid.NewGuid().ToString("N") + ".txt");
+                List<string> merged = new List<string>(existing);
+                File.WriteAllLines(tempFile, merged.ToArray(), new UTF8Encoding(false));
+                return tempFile;
+            }
+            catch
+            {
+                return resolved;
+            }
+        }
+
         private static string SanitizePathText(string text)
         {
-            if (string.IsNullOrEmpty(text))
+            if (string.IsNullOrEmpty(text) || text.IndexOf(":\\", StringComparison.Ordinal) < 0)
             {
                 return text;
             }
 
-            return Regex.Replace(
+            return PathSanitizeRegex.Replace(
                 text,
-                @"[A-Za-z]:\\[^\s""'<>|\)]+",
                 delegate(Match m)
                 {
                     try
