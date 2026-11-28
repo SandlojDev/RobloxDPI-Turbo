@@ -125,7 +125,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 ## 🛠️ Kaynak Koddan Derleme & SHA-256 Bütünlük Doğrulaması
 
-`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `86B86775318C7B19EBD1BB0B68B907B4933B621EF02153E15F0AA6D8BDF7659B` • `303,104` bayt)*:
+`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `E1B5BD46A7D0B9BF2EAC213FEAAE3FAE0A0177774A19D14C426E45C1A4A1B0CA` • `306,176` bayt)*:
 
 ```cmd
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe ^

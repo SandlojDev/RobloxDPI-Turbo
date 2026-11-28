@@ -5,8 +5,10 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.ServiceProcess;
 using System.Text;
@@ -465,7 +467,7 @@ namespace RobloxDPITurbo
                 return row;
             }
 
-            if (IsBogonOrPrivateIpv4(resolvedIp))
+            if (IsBogonOrPrivateIpv4(resolvedIp) || IsKnownIspSinkholeIpv4(resolvedIp))
             {
                 row.ResolvedIp = resolvedIp;
                 row.DnsMs = dnsMs;
@@ -946,6 +948,9 @@ namespace RobloxDPITurbo
                 userDnsSpec = "1.1.1.1";
             }
 
+            // Quick DNS sanity pre-check: if user's UDP 53 DNS is blocked/poisoned by ISP, pick a clean Port 5353 DNS for light tiers too
+            string lightTierDns = ResolveCleanLightTierDns(userDnsSpec, logger);
+
             ProgressiveTierEntry[] tiers = new ProgressiveTierEntry[]
             {
                 new ProgressiveTierEntry(
@@ -953,16 +958,16 @@ namespace RobloxDPITurbo
                     DpiMode.FilteredRobloxDiscord,
                     "Kademe 1: Sadece Roblox & Discord",
                     "%0 Hız Etkisi (En Hafif)",
-                    userDnsSpec,
+                    lightTierDns,
                     false,
                     null,
-                    false),
+                    true),
                 new ProgressiveTierEntry(
                     2,
                     DpiMode.PureFragmentation,
                     "Kademe 2: Ultra Hızlı (%0 Kayıp)",
                     "%0 Hız Etkisi (Çok Hafif)",
-                    userDnsSpec,
+                    lightTierDns,
                     false,
                     null,
                     true),
@@ -971,7 +976,7 @@ namespace RobloxDPITurbo
                     DpiMode.ZeroStutterAutoTtl,
                     "Kademe 3: Dengeli (Önerilen)",
                     "Sıfır Takılma (Dengeli)",
-                    userDnsSpec,
+                    lightTierDns,
                     false,
                     null,
                     true),
@@ -1005,8 +1010,8 @@ namespace RobloxDPITurbo
             };
 
             SafeLog(logger, string.Format(
-                "[Sihirbaz] Kademeli en hafif ayar taraması başlatılıyor (Kullanıcı DNS: {0}, Erken Durdurma: {1})...",
-                userDnsSpec,
+                "[Sihirbaz] Kademeli en hafif ayar taraması başlatılıyor (Hafif Kademe DNS: {0}, Erken Durdurma: {1})...",
+                lightTierDns,
                 stopOnFirstPass ? "Açık" : "Kapalı"));
 
             StrategyFinderResult finalResult = new StrategyFinderResult();
@@ -1108,13 +1113,16 @@ namespace RobloxDPITurbo
                         }
                         else
                         {
-                            Thread.Sleep(150);
+                            // Flush OS DNS cache AFTER WinDivert is actively capturing so probes never get stale ISP-poisoned IPs
+                            FlushDnsCacheFast();
+                            Thread.Sleep(220);
 
+                            int probeTimeout = tier.UseDohProxy ? 4500 : 3500;
                             int passedCount;
                             int totalCount;
                             int avgMs;
                             string probeDetails;
-                            ProbeLiveHttpsTargets(2600, true, out passedCount, out totalCount, out avgMs, out probeDetails);
+                            ProbeLiveHttpsTargets(probeTimeout, true, out passedCount, out totalCount, out avgMs, out probeDetails);
 
                             row.PassedCount = passedCount;
                             row.TotalCount = totalCount;
@@ -1203,7 +1211,7 @@ namespace RobloxDPITurbo
                 }
                 bestRow.SelectedAsWinner = true;
 
-                finalResult.Success = true;
+                finalResult.Success = bestRow.Success;
                 finalResult.RecommendedTierNumber = bestRow.TierNumber;
                 finalResult.RecommendedMode = bestRow.Mode;
                 finalResult.RecommendedProfileName = bestRow.ProfileName;
@@ -1212,14 +1220,21 @@ namespace RobloxDPITurbo
                 finalResult.RecommendedUseDohProxy = bestRow.UseDohProxy;
                 finalResult.RecommendedDohEndpointUrl = bestRow.DohEndpointUrl;
                 finalResult.RecommendedBlockQuicInitial = bestRow.BlockQuicInitial;
-                finalResult.Details = string.Format(
-                    "Önerilen: {0} | {1} | DNS: {2} ({3}/{4} hedef, ort. {5} ms)",
-                    bestRow.ProfileName,
-                    bestRow.SpeedImpact,
-                    bestRow.DnsSummary,
-                    bestRow.PassedCount,
-                    bestRow.TotalCount,
-                    bestRow.AvgHandshakeMs);
+                finalResult.Details = bestRow.Success
+                    ? string.Format(
+                        "Önerilen: {0} | {1} | DNS: {2} ({3}/{4} hedef, ort. {5} ms)",
+                        bestRow.ProfileName,
+                        bestRow.SpeedImpact,
+                        bestRow.DnsSummary,
+                        bestRow.PassedCount,
+                        bestRow.TotalCount,
+                        bestRow.AvgHandshakeMs)
+                    : string.Format(
+                        "Kısmi erişim ({0}/{1} hedef) — En iyi sonuç: {2} | DNS: {3}. Antivirüs/ağ kısıtlaması olabilir.",
+                        bestRow.PassedCount,
+                        bestRow.TotalCount,
+                        bestRow.ProfileName,
+                        bestRow.DnsSummary);
             }
             else
             {
@@ -2831,14 +2846,7 @@ namespace RobloxDPITurbo
             out int avgElapsedMs,
             out string detailsSummary)
         {
-            string[] urls = new string[]
-            {
-                "https://www.roblox.com",
-                "https://apis.roblox.com",
-                "https://tr.rbxcdn.com",
-                "https://discord.com"
-            };
-            string[] labels = new string[]
+            string[] hosts = new string[]
             {
                 "www.roblox.com",
                 "apis.roblox.com",
@@ -2846,40 +2854,32 @@ namespace RobloxDPITurbo
                 "discord.com"
             };
 
-            totalCount = urls.Length;
-            bool[] passedFlags = new bool[urls.Length];
-            int[] elapsedArr = new int[urls.Length];
-            string[] summaries = new string[urls.Length];
-            Task[] tasks = new Task[urls.Length];
+            totalCount = hosts.Length;
+            bool[] passedFlags = new bool[hosts.Length];
+            int[] elapsedArr = new int[hosts.Length];
+            string[] summaries = new string[hosts.Length];
+            Task[] tasks = new Task[hosts.Length];
 
-            for (int i = 0; i < urls.Length; i++)
+            for (int i = 0; i < hosts.Length; i++)
             {
                 int slot = i;
-                string url = urls[slot];
-                string label = labels[slot];
+                string host = hosts[slot];
                 tasks[slot] = Task.Factory.StartNew(delegate
                 {
                     int statusCode;
-                    string body;
                     int elapsedMs;
                     string err;
-                    bool ok = TryHttpRequest(url, "HEAD", null, timeoutMs, false, out statusCode, out body, out elapsedMs, out err, forceFreshConnections);
+                    bool reachable = ProbeDirectTlsHttpsTarget(host, timeoutMs, out statusCode, out elapsedMs, out err);
 
-                    if (!ok && (statusCode == 405 || statusCode == 501 || statusCode == 400))
-                    {
-                        ok = TryHttpRequest(url, "GET", null, timeoutMs, false, out statusCode, out body, out elapsedMs, out err, forceFreshConnections);
-                    }
-
-                    bool reachable = ok || (statusCode >= 200 && statusCode < 500 && statusCode != 451);
                     passedFlags[slot] = reachable;
                     elapsedArr[slot] = elapsedMs;
                     if (reachable)
                     {
-                        summaries[slot] = string.Format("{0}: OK (HTTP {1}, {2} ms)", label, statusCode, elapsedMs);
+                        summaries[slot] = string.Format("{0}: OK (HTTP {1}, {2} ms)", host, statusCode, elapsedMs);
                     }
                     else
                     {
-                        summaries[slot] = string.Format("{0}: BAŞARISIZ ({1})", label, string.IsNullOrEmpty(err) ? "Erişim yok" : err);
+                        summaries[slot] = string.Format("{0}: BAŞARISIZ ({1})", host, string.IsNullOrEmpty(err) ? "Erişim yok" : err);
                     }
                 });
             }
@@ -2900,6 +2900,235 @@ namespace RobloxDPITurbo
             passedCount = passed;
             avgElapsedMs = passed > 0 ? (int)Math.Round((double)sumElapsed / passed, MidpointRounding.AwayFromZero) : 0;
             detailsSummary = string.Join(" | ", summaries);
+        }
+
+        private static bool ProbeDirectTlsHttpsTarget(
+            string host,
+            int timeoutMs,
+            out int statusCode,
+            out int elapsedMs,
+            out string errorMessage)
+        {
+            statusCode = 0;
+            elapsedMs = 0;
+            errorMessage = null;
+
+            Stopwatch sw = Stopwatch.StartNew();
+            try
+            {
+                // 1) Fresh IPv4 DNS resolution through active WinDivert/OS resolver (no HttpWebRequest/ServicePoint stale cache)
+                int dnsTimeout = Math.Min(1600, Math.Max(800, timeoutMs / 2));
+                IPAddress targetIp = ResolveFreshIpv4WithTimeout(host, dnsTimeout);
+                if (targetIp == null)
+                {
+                    sw.Stop();
+                    elapsedMs = (int)sw.ElapsedMilliseconds;
+                    errorMessage = "DNS çözümlenemedi";
+                    return false;
+                }
+
+                string ipText = targetIp.ToString();
+                if (IsBogonOrPrivateIpv4(ipText) || IsKnownIspSinkholeIpv4(ipText))
+                {
+                    sw.Stop();
+                    elapsedMs = (int)sw.ElapsedMilliseconds;
+                    errorMessage = "DNS Zehirli (" + ipText + ")";
+                    return false;
+                }
+
+                int remainingMs = timeoutMs - (int)sw.ElapsedMilliseconds;
+                if (remainingMs < 700)
+                {
+                    remainingMs = 700;
+                }
+
+                using (TcpClient tcp = new TcpClient(AddressFamily.InterNetwork))
+                {
+                    tcp.NoDelay = true;
+                    IAsyncResult connAr = tcp.BeginConnect(targetIp, 443, null, null);
+                    if (!connAr.AsyncWaitHandle.WaitOne(remainingMs))
+                    {
+                        try { tcp.Close(); } catch { }
+                        sw.Stop();
+                        elapsedMs = (int)sw.ElapsedMilliseconds;
+                        errorMessage = "TCP Zaman aşımı";
+                        return false;
+                    }
+                    tcp.EndConnect(connAr);
+
+                    int tlsTimeout = Math.Max(800, timeoutMs - (int)sw.ElapsedMilliseconds);
+                    using (SslStream ssl = new SslStream(tcp.GetStream(), false))
+                    {
+                        ssl.ReadTimeout = tlsTimeout;
+                        ssl.WriteTimeout = tlsTimeout;
+                        ssl.AuthenticateAsClient(host, null, SslProtocols.Tls12, false);
+
+                        byte[] reqBytes = Encoding.ASCII.GetBytes(
+                            "HEAD / HTTP/1.1\r\n" +
+                            "Host: " + host + "\r\n" +
+                            "User-Agent: " + BrandName + "/" + CurrentVersion + "\r\n" +
+                            "Connection: close\r\n\r\n");
+                        ssl.Write(reqBytes, 0, reqBytes.Length);
+                        ssl.Flush();
+
+                        byte[] respBuf = new byte[512];
+                        int bytesRead = ssl.Read(respBuf, 0, respBuf.Length);
+                        sw.Stop();
+                        elapsedMs = (int)sw.ElapsedMilliseconds;
+
+                        if (bytesRead <= 0)
+                        {
+                            errorMessage = "Bağlantı sıfırlandı (DPI/Engel)";
+                            return false;
+                        }
+
+                        string headerText = Encoding.ASCII.GetString(respBuf, 0, bytesRead);
+                        int lineEnd = headerText.IndexOf('\n');
+                        string statusLine = lineEnd > 0 ? headerText.Substring(0, lineEnd).Trim() : headerText.Trim();
+                        string[] parts = statusLine.Split(' ');
+                        if (parts.Length >= 2 && parts[0].StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int parsedCode;
+                            if (int.TryParse(parts[1], out parsedCode))
+                            {
+                                statusCode = parsedCode;
+                            }
+                        }
+
+                        if (statusCode == 451)
+                        {
+                            errorMessage = "HTTP 451 (Engelli)";
+                            return false;
+                        }
+
+                        if (statusCode >= 300 && statusCode < 400 &&
+                            headerText.IndexOf("location: http://", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            errorMessage = "ISS Yönlendirme Engeli";
+                            return false;
+                        }
+
+                        if (statusCode >= 200 && statusCode < 500)
+                        {
+                            return true;
+                        }
+
+                        errorMessage = statusCode > 0 ? ("HTTP " + statusCode) : "Geçersiz HTTP yanıtı";
+                        return false;
+                    }
+                }
+            }
+            catch (AuthenticationException)
+            {
+                sw.Stop();
+                elapsedMs = (int)sw.ElapsedMilliseconds;
+                errorMessage = "TLS/SSL sertifika hatası";
+                return false;
+            }
+            catch (IOException)
+            {
+                sw.Stop();
+                elapsedMs = (int)sw.ElapsedMilliseconds;
+                errorMessage = "Bağlantı sıfırlandı (DPI/Engel)";
+                return false;
+            }
+            catch (SocketException sex)
+            {
+                sw.Stop();
+                elapsedMs = (int)sw.ElapsedMilliseconds;
+                errorMessage = sex.SocketErrorCode == SocketError.TimedOut
+                    ? "Zaman aşımı"
+                    : "Bağlantı reddedildi/sıfırlandı";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                elapsedMs = (int)sw.ElapsedMilliseconds;
+                errorMessage = SanitizePathText(ex.Message);
+                return false;
+            }
+        }
+
+        private static IPAddress ResolveFreshIpv4WithTimeout(string host, int timeoutMs)
+        {
+            try
+            {
+                IAsyncResult ar = Dns.BeginGetHostAddresses(host, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs))
+                {
+                    return null;
+                }
+                IPAddress[] addrs = Dns.EndGetHostAddresses(ar);
+                if (addrs != null)
+                {
+                    for (int i = 0; i < addrs.Length; i++)
+                    {
+                        if (addrs[i] != null && addrs[i].AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            return addrs[i];
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        internal static bool IsKnownIspSinkholeIpv4(string ipStr)
+        {
+            if (string.IsNullOrEmpty(ipStr))
+            {
+                return false;
+            }
+            // Known Turkish ISP BTK DNS sinkhole IPs
+            return string.Equals(ipStr, "195.175.254.2", StringComparison.Ordinal) ||
+                   string.Equals(ipStr, "195.175.254.3", StringComparison.Ordinal);
+        }
+
+        private static string ResolveCleanLightTierDns(string userDnsSpec, Action<string> logger)
+        {
+            IPAddress addr;
+            int port;
+            if (ParseDnsEndpoint(userDnsSpec, out addr, out port))
+            {
+                string ip;
+                int ms;
+                string err;
+                if (QueryDnsARecord(addr, port, "discord.com", 700, out ip, out ms, out err) &&
+                    !IsBogonOrPrivateIpv4(ip) &&
+                    !IsKnownIspSinkholeIpv4(ip))
+                {
+                    return userDnsSpec;
+                }
+            }
+
+            string[] fallbacks = new string[] { "94.140.14.140:5353", "208.67.222.222:5353" };
+            for (int i = 0; i < fallbacks.Length; i++)
+            {
+                IPAddress fbAddr;
+                int fbPort;
+                if (ParseDnsEndpoint(fallbacks[i], out fbAddr, out fbPort))
+                {
+                    string ip;
+                    int ms;
+                    string err;
+                    if (QueryDnsARecord(fbAddr, fbPort, "discord.com", 800, out ip, out ms, out err) &&
+                        !IsBogonOrPrivateIpv4(ip) &&
+                        !IsKnownIspSinkholeIpv4(ip))
+                    {
+                        SafeLog(logger, string.Format(
+                            "[Sihirbaz] Seçili DNS ({0}) engelli/yavaş -> Hafif kademeler için temiz Port 5353 DNS ({1}) kullanılacak.",
+                            userDnsSpec,
+                            fallbacks[i]));
+                        return fallbacks[i];
+                    }
+                }
+            }
+
+            return userDnsSpec;
         }
 
         private static DiagnosticCheckRow CheckDoHReachability()
