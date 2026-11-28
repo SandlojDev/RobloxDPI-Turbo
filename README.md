@@ -103,11 +103,11 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 | Profil | Teknik Davranış | Ne Zaman Kullanılır? |
 | :--- | :--- | :--- |
-| **`🛡️ Akıllı Otomatik Mod [Önerilen • Auto-TTL]`** *(Varsayılan)* | Gelen `SYN+ACK` TTL değerini izleyerek dinamik Auto-TTL (`1-4-10`, min. mesafe 3, bilinmiyorsa 4) ile `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Günlük Roblox ve Discord kullanımı için en akıcı, takılmasız mod. |
-| **`⚡ Saf Parçalama [En Hızlı • %0 Ek Yük]`** | Sahte paket göndermeden yalnızca Dinamik Mid-SNI / ters parçalama, pasif DPI engelleme ve DNS yönlendirme yapar. | Sahte paketlere hassas ağ kartları/modemler veya `%0` ek yük istendiğinde. |
-| **`🔧 Klasik Uyumluluk Modu [TTL=5]`** | Sabit `TTL=5` geçerli checksum'lı `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Geleneksel TTL=5 davranışının gerektiği ISS hatlarında. |
-| **`🎯 Sadece Oyun & Ses [En Hafif • Seçili Siteler]`** | Yalnızca `lists/roblox_discord_only.txt` içindeki alan adlarına (whitelist hariç; SNI yoksa izin verilir) Auto-TTL + Dinamik Mid-SNI Ters Parçalama uygular. | Diğer oyunlar, Steam, banka ve genel sitelere hiç dokunulmaması istendiğinde. |
-| **`🔥 Superonline / Katı ISS [Tam Güç • BadSeq]`** | `SeqNum = origSeq - 10000` (`TTL=128`) `DynamicFakeTls` sahte paketi + TLS için **3'lü Dinamik ters parçalama** + Port 80 HTTP için **eşit bayt uzunluklu** in-place `Host` değişimi uygular. | Düşük TTL'li sahte paketleri geçemeyen agresif / hat içi ISS DPI sistemlerinde (ör. Superonline). |
+| **`Dengeli (Önerilen)`** *(Varsayılan)* | Gelen `SYN+ACK` TTL değerini izleyerek dinamik Auto-TTL (`1-4-10`, min. mesafe 3, bilinmiyorsa 4) ile `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Çoğu internette (Türk Telekom, TürkNet, Kablonet vb.) sorunsuz, takılmasız günlük kullanım için. |
+| **`Ultra Hızlı (%0 Kayıp)`** | Sahte paket göndermeden yalnızca Dinamik Mid-SNI / ters parçalama, pasif DPI engelleme ve DNS yönlendirme yapar. | Hafif engellerde ping ve indirme hızını `%0` etkileyerek maksimum hız istendiğinde. |
+| **`Klasik Modem Uyumlu`** | Sabit `TTL=5` geçerli checksum'lı `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için. |
+| **`Sadece Roblox & Discord`** | Yalnızca `lists/roblox_discord_only.txt` içindeki alan adlarına (whitelist hariç; SNI yoksa izin verilir) Auto-TTL + Dinamik Mid-SNI Ters Parçalama uygular. | Banka, e-Devlet, Steam ve diğer sitelere hiç dokunulmaması istendiğinde. |
+| **`Güçlü Engel Aşma (Superonline / Katı ISS)`** | `SeqNum = origSeq - 10000` (`TTL=128`) `DynamicFakeTls` sahte paketi + TLS için **3'lü Dinamik ters parçalama** + Port 80 HTTP için **eşit bayt uzunluklu** in-place `Host` değişimi uygular. | Superonline gibi sıkı engelleme yapan katı internet sağlayıcılarında. |
 
 ---
 
@@ -125,7 +125,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 ## 🛠️ Kaynak Koddan Derleme & SHA-256 Bütünlük Doğrulaması
 
-`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `544983CE69A03534B7EA5C2C96D81CBB38BEBD9A51970E78FE8F4A7154AFC49F` • `301,568` bayt)*:
+`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `86B86775318C7B19EBD1BB0B68B907B4933B621EF02153E15F0AA6D8BDF7659B` • `303,104` bayt)*:
 
 ```cmd
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe ^

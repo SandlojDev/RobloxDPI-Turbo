@@ -401,6 +401,7 @@ namespace RobloxDPITurbo
             LoadDomainList(false);
 
             _lblSniSub.Text = "Profil: " + GetSelectedModeShortLabel();
+            UpdateProfileTooltip();
             _lblPingSub.Text = string.Format(
                 "DNS: {0} • Kayıp: %{1:0.0} • Tekrar: {2}",
                 GetSelectedDnsDisplayShort(),
@@ -1215,13 +1216,33 @@ namespace RobloxDPITurbo
 
             int profCboX = lblProfile.PreferredWidth + Dpi(6);
             _cboProfile = CreateDarkComboBox(Dpi(224));
-            _cboProfile.DropDownWidth = Dpi(340);
+            _cboProfile.DropDownWidth = Dpi(390);
             _cboProfile.Location = new Point(profCboX, Dpi(7));
-            _cboProfile.Items.Add(new ProfileOption(DpiMode.ZeroStutterAutoTtl, "🛡️ Akıllı Otomatik Mod [Önerilen • Auto-TTL]"));
-            _cboProfile.Items.Add(new ProfileOption(DpiMode.PureFragmentation, "⚡ Saf Parçalama [En Hızlı • %0 Ek Yük]"));
-            _cboProfile.Items.Add(new ProfileOption(DpiMode.ClassicFixedTtl5, "🔧 Klasik Uyumluluk Modu [TTL=5]"));
-            _cboProfile.Items.Add(new ProfileOption(DpiMode.FilteredRobloxDiscord, "🎯 Sadece Oyun & Ses [En Hafif • Seçili Siteler]"));
-            _cboProfile.Items.Add(new ProfileOption(DpiMode.SuperonlineBadSeq, "🔥 Superonline / Katı ISS [Tam Güç • BadSeq]"));
+            _cboProfile.Items.Add(new ProfileOption(
+                DpiMode.ZeroStutterAutoTtl,
+                "Dengeli (Önerilen)",
+                "Dengeli (Önerilen) — Çoğu internette sorunsuz çalışır",
+                "Çoğu internet sağlayıcısında (Türk Telekom, TürkNet, Kablonet vb.) takılma ve hız kaybı olmadan çalışır."));
+            _cboProfile.Items.Add(new ProfileOption(
+                DpiMode.PureFragmentation,
+                "Ultra Hızlı (%0 Kayıp)",
+                "Ultra Hızlı — %0 hız kaybı, hafif engeller için",
+                "Ekstra paket göndermeden sadece en hafif yöntemi kullanır; ping ve indirme hızını hiç etkilemez."));
+            _cboProfile.Items.Add(new ProfileOption(
+                DpiMode.ClassicFixedTtl5,
+                "Klasik Modem Uyumlu",
+                "Klasik Modem Uyumlu — Eski modem ve ağ kartları için",
+                "Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için standart uyumluluk ayarı."));
+            _cboProfile.Items.Add(new ProfileOption(
+                DpiMode.FilteredRobloxDiscord,
+                "Sadece Roblox & Discord",
+                "Sadece Roblox & Discord — Diğer sitelere hiç dokunmaz",
+                "Yalnızca listedeki oyun ve sohbet sitelerinde çalışır; banka, e-Devlet, Steam ve diğer sitelere hiç dokunmaz."));
+            _cboProfile.Items.Add(new ProfileOption(
+                DpiMode.SuperonlineBadSeq,
+                "Güçlü (Superonline / Katı ISS)",
+                "Güçlü Engel Aşma — Superonline ve katı ISS'ler için",
+                "Superonline gibi sıkı engelleme yapan internet sağlayıcıları için en güçlü engel aşma yöntemi."));
             _cboProfile.SelectedIndex = 0;
 
             int dnsLblX = _cboProfile.Right + Dpi(10);
@@ -2342,14 +2363,17 @@ namespace RobloxDPITurbo
                     e.Graphics.FillRectangle(bgBrush, e.Bounds);
                 }
 
-                string itemText = box.GetItemText(box.Items[e.Index]);
+                ProfileOption profOpt = box.Items[e.Index] as ProfileOption;
+                string itemText = (isEdit && profOpt != null)
+                    ? profOpt.ShortName
+                    : box.GetItemText(box.Items[e.Index]);
                 TextRenderer.DrawText(
                     e.Graphics,
                     itemText,
                     box.Font,
                     new Rectangle(e.Bounds.X + 6, e.Bounds.Y, e.Bounds.Width - 10, e.Bounds.Height),
                     fg,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             };
 
             return cbo;
@@ -2420,7 +2444,7 @@ namespace RobloxDPITurbo
             for (int i = 0; i < _cboProfile.Items.Count; i++)
             {
                 int capturedIndex = i;
-                ToolStripMenuItem sub = new ToolStripMenuItem(_cboProfile.Items[i].ToString());
+                ToolStripMenuItem sub = new ToolStripMenuItem(_cboProfile.Items[i].ToString().Replace("&", "&&"));
                 sub.Click += delegate(object sender, EventArgs e)
                 {
                     if (capturedIndex >= 0 && capturedIndex < _cboProfile.Items.Count)
@@ -3096,26 +3120,26 @@ namespace RobloxDPITurbo
             if (curMode == DpiMode.FilteredRobloxDiscord)
             {
                 nextMode = DpiMode.PureFragmentation;
-                desc = "Saf Parçalama";
+                desc = "Ultra Hızlı (%0 Kayıp)";
             }
             else if (curMode == DpiMode.PureFragmentation || curMode == DpiMode.ClassicFixedTtl5)
             {
                 nextMode = DpiMode.ZeroStutterAutoTtl;
                 enableQuicBlock = true;
-                desc = "Auto-TTL";
+                desc = "Dengeli (Önerilen)";
             }
             else if (curMode == DpiMode.ZeroStutterAutoTtl)
             {
                 nextMode = DpiMode.SuperonlineBadSeq;
                 enableQuicBlock = true;
-                desc = "Superonline BadSeq";
+                desc = "Güçlü Engel Aşma (Superonline / Katı ISS)";
             }
             else if (curMode == DpiMode.SuperonlineBadSeq && !curUseDoh)
             {
                 nextMode = DpiMode.SuperonlineBadSeq;
                 switchToCloudflareDoh = true;
                 enableQuicBlock = true;
-                desc = "Superonline BadSeq + DoH Cloudflare";
+                desc = "Maksimum Koruma (Güçlü + Şifreli DoH)";
             }
             else
             {
@@ -3151,6 +3175,7 @@ namespace RobloxDPITurbo
 
             SavePreferences();
             SyncTraySelectionMenus();
+            UpdateProfileTooltip();
             UpdateSniSubtitleLabel();
             SyncCompactViewLabels();
 
@@ -3312,21 +3337,35 @@ namespace RobloxDPITurbo
 
         private string GetSelectedModeShortLabel()
         {
+            ProfileOption opt = _cboProfile.SelectedItem as ProfileOption;
+            if (opt != null && !string.IsNullOrEmpty(opt.ShortName))
+            {
+                return opt.ShortName;
+            }
             DpiMode mode = GetSelectedMode();
             switch (mode)
             {
                 case DpiMode.ZeroStutterAutoTtl:
-                    return "Auto-TTL";
+                    return "Dengeli (Önerilen)";
                 case DpiMode.PureFragmentation:
-                    return "Saf Parçalama";
+                    return "Ultra Hızlı (%0 Kayıp)";
                 case DpiMode.ClassicFixedTtl5:
-                    return "Klasik TTL=5";
+                    return "Klasik Modem Uyumlu";
                 case DpiMode.FilteredRobloxDiscord:
-                    return "Roblox & Discord";
+                    return "Sadece Roblox & Discord";
                 case DpiMode.SuperonlineBadSeq:
-                    return "Superonline";
+                    return "Güçlü (Superonline / Katı ISS)";
                 default:
-                    return "Auto-TTL";
+                    return "Dengeli (Önerilen)";
+            }
+        }
+
+        private void UpdateProfileTooltip()
+        {
+            ProfileOption opt = _cboProfile != null ? (_cboProfile.SelectedItem as ProfileOption) : null;
+            if (opt != null && !string.IsNullOrEmpty(opt.TooltipText))
+            {
+                SetToolTipIfChanged(_cboProfile, opt.ShortName + ": " + opt.TooltipText);
             }
         }
 
@@ -3502,6 +3541,7 @@ namespace RobloxDPITurbo
 
             SavePreferences();
             SyncTraySelectionMenus();
+            UpdateProfileTooltip();
             UpdateSniSubtitleLabel();
             SyncCompactViewLabels();
 
@@ -7749,12 +7789,16 @@ namespace RobloxDPITurbo
         private sealed class ProfileOption
         {
             public readonly DpiMode Mode;
+            public readonly string ShortName;
             public readonly string DisplayName;
+            public readonly string TooltipText;
 
-            public ProfileOption(DpiMode mode, string displayName)
+            public ProfileOption(DpiMode mode, string shortName, string displayName, string tooltipText)
             {
                 Mode = mode;
+                ShortName = shortName;
                 DisplayName = displayName;
+                TooltipText = tooltipText;
             }
 
             public override string ToString()
