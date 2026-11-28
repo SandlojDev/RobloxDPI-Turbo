@@ -1220,28 +1220,28 @@ namespace RobloxDPITurbo
             _cboProfile.Location = new Point(profCboX, Dpi(7));
             _cboProfile.Items.Add(new ProfileOption(
                 DpiMode.ZeroStutterAutoTtl,
-                "Dengeli (Önerilen)",
-                "Dengeli (Önerilen) — Çoğu internette sorunsuz çalışır",
+                "Akıllı Dengeli (Önerilen)",
+                "Akıllı Dengeli (Önerilen) — Tüm sitelerde takılmasız ve akıcı",
                 "Çoğu internet sağlayıcısında (Türk Telekom, TürkNet, Kablonet vb.) takılma ve hız kaybı olmadan çalışır."));
             _cboProfile.Items.Add(new ProfileOption(
                 DpiMode.PureFragmentation,
-                "Ultra Hızlı (%0 Kayıp)",
-                "Ultra Hızlı — %0 hız kaybı, hafif engeller için",
+                "Hafif & Hızlı (%0 Kayıp)",
+                "Hafif & Hızlı — %0 hız kaybı, hafif engeller için",
                 "Ekstra paket göndermeden sadece en hafif yöntemi kullanır; ping ve indirme hızını hiç etkilemez."));
             _cboProfile.Items.Add(new ProfileOption(
                 DpiMode.ClassicFixedTtl5,
-                "Klasik Modem Uyumlu",
-                "Klasik Modem Uyumlu — Eski modem ve ağ kartları için",
-                "Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için standart uyumluluk ayarı."));
+                "Klasik Uyumluluk",
+                "Klasik Uyumluluk — Eski modem ve ağ kartları için",
+                "Akıllı Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için standart uyumluluk ayarı."));
             _cboProfile.Items.Add(new ProfileOption(
                 DpiMode.FilteredRobloxDiscord,
-                "Sadece Roblox & Discord",
-                "Sadece Roblox & Discord — Diğer sitelere hiç dokunmaz",
-                "Yalnızca listedeki oyun ve sohbet sitelerinde çalışır; banka, e-Devlet, Steam ve diğer sitelere hiç dokunmaz."));
+                "Seçili Siteler (Liste Modu)",
+                "Seçili Siteler (Liste Modu) — Yalnızca listedeki sitelerde çalışır",
+                "Yalnızca 3. sekmedeki özel alan adı listenizde devreye girer; diğer tüm sitelere hiç dokunmaz."));
             _cboProfile.Items.Add(new ProfileOption(
                 DpiMode.SuperonlineBadSeq,
-                "Güçlü (Superonline / Katı ISS)",
-                "Güçlü Engel Aşma — Superonline ve katı ISS'ler için",
+                "Tam Güç (Katı ISS)",
+                "Tam Güç (Katı ISS) — Superonline ve sıkı engeller için",
                 "Superonline gibi sıkı engelleme yapan internet sağlayıcıları için en güçlü engel aşma yöntemi."));
             _cboProfile.SelectedIndex = 0;
 
@@ -1318,7 +1318,7 @@ namespace RobloxDPITurbo
 
             int gap = Dpi(10);
             MiniSparklineControl unusedSpark;
-            _cardPing = CreateTelemetryCard("tr.rbxcdn.com CDN Ping", ThemeBlue, true, out _lblPingValue, out _lblPingSub, out _sparkPing);
+            _cardPing = CreateTelemetryCard("Canlı Ağ Gecikmesi (CDN Ping)", ThemeBlue, true, out _lblPingValue, out _lblPingSub, out _sparkPing);
             _lblPingValue.Text = "Ölçülüyor...";
             _lblPingSub.Text = "DNS: 1.1.1.1";
             _cardPing.Margin = new Padding(0, 0, gap, 0);
@@ -3120,26 +3120,26 @@ namespace RobloxDPITurbo
             if (curMode == DpiMode.FilteredRobloxDiscord)
             {
                 nextMode = DpiMode.PureFragmentation;
-                desc = "Ultra Hızlı (%0 Kayıp)";
+                desc = "Hafif & Hızlı (%0 Kayıp)";
             }
             else if (curMode == DpiMode.PureFragmentation || curMode == DpiMode.ClassicFixedTtl5)
             {
                 nextMode = DpiMode.ZeroStutterAutoTtl;
                 enableQuicBlock = true;
-                desc = "Dengeli (Önerilen)";
+                desc = "Akıllı Dengeli (Önerilen)";
             }
             else if (curMode == DpiMode.ZeroStutterAutoTtl)
             {
                 nextMode = DpiMode.SuperonlineBadSeq;
                 enableQuicBlock = true;
-                desc = "Güçlü Engel Aşma (Superonline / Katı ISS)";
+                desc = "Tam Güç (Katı ISS)";
             }
             else if (curMode == DpiMode.SuperonlineBadSeq && !curUseDoh)
             {
                 nextMode = DpiMode.SuperonlineBadSeq;
                 switchToCloudflareDoh = true;
                 enableQuicBlock = true;
-                desc = "Maksimum Koruma (Güçlü + Şifreli DoH)";
+                desc = "Maksimum Kalkan (Tam Güç + Şifreli DoH)";
             }
             else
             {
@@ -3346,17 +3346,17 @@ namespace RobloxDPITurbo
             switch (mode)
             {
                 case DpiMode.ZeroStutterAutoTtl:
-                    return "Dengeli (Önerilen)";
+                    return "Akıllı Dengeli (Önerilen)";
                 case DpiMode.PureFragmentation:
-                    return "Ultra Hızlı (%0 Kayıp)";
+                    return "Hafif & Hızlı (%0 Kayıp)";
                 case DpiMode.ClassicFixedTtl5:
-                    return "Klasik Modem Uyumlu";
+                    return "Klasik Uyumluluk";
                 case DpiMode.FilteredRobloxDiscord:
-                    return "Sadece Roblox & Discord";
+                    return "Seçili Siteler (Liste Modu)";
                 case DpiMode.SuperonlineBadSeq:
-                    return "Güçlü (Superonline / Katı ISS)";
+                    return "Tam Güç (Katı ISS)";
                 default:
-                    return "Dengeli (Önerilen)";
+                    return "Akıllı Dengeli (Önerilen)";
             }
         }
 

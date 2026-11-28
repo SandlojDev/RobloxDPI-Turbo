@@ -956,7 +956,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     1,
                     DpiMode.FilteredRobloxDiscord,
-                    "Kademe 1: Sadece Roblox & Discord",
+                    "Kademe 1: Seçili Siteler (Liste Modu)",
                     "%0 Hız Etkisi (En Hafif)",
                     lightTierDns,
                     false,
@@ -965,7 +965,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     2,
                     DpiMode.PureFragmentation,
-                    "Kademe 2: Ultra Hızlı (%0 Kayıp)",
+                    "Kademe 2: Hafif & Hızlı (%0 Kayıp)",
                     "%0 Hız Etkisi (Çok Hafif)",
                     lightTierDns,
                     false,
@@ -974,7 +974,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     3,
                     DpiMode.ZeroStutterAutoTtl,
-                    "Kademe 3: Dengeli (Önerilen)",
+                    "Kademe 3: Akıllı Dengeli (Önerilen)",
                     "Sıfır Takılma (Dengeli)",
                     lightTierDns,
                     false,
@@ -983,7 +983,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     4,
                     DpiMode.ZeroStutterAutoTtl,
-                    "Kademe 4: Dengeli + Alternatif DNS (5353)",
+                    "Kademe 4: Akıllı Dengeli + Alternatif DNS (5353)",
                     "Dengeli (Port 5353)",
                     "208.67.222.222:5353",
                     false,
@@ -992,7 +992,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     5,
                     DpiMode.SuperonlineBadSeq,
-                    "Kademe 5: Güçlü Engel Aşma (Superonline)",
+                    "Kademe 5: Tam Güç (Katı ISS + 5353 DNS)",
                     "Tam Güç (Katı ISS)",
                     "94.140.14.140:5353",
                     false,
@@ -1001,7 +1001,7 @@ namespace RobloxDPITurbo
                 new ProgressiveTierEntry(
                     6,
                     DpiMode.SuperonlineBadSeq,
-                    "Kademe 6: Maksimum Koruma (Güçlü + Şifreli DoH)",
+                    "Kademe 6: Maksimum Kalkan (Tam Güç + Şifreli DoH)",
                     "Maksimum Kalkan (DoH)",
                     "1.1.1.1",
                     true,

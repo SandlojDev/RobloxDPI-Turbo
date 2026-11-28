@@ -45,12 +45,12 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 | Kademe | Yöntem & Profil | Hız Etkisi | DNS / DoH & QUIC | Teknik Davranış |
 | :--- | :--- | :--- | :--- | :--- |
-| **Kademe 1** | `Sadece Oyun & Ses [Seçili Siteler]` | **`%0 Hız Etkisi (En Hafif)`** | Seçili DNS *(QUIC açık)* | Yalnızca Roblox/Discord alan adlarına dokunur (`FilteredRobloxDiscord`); whitelist + diğer tüm siteler ham hızda kalır. |
-| **Kademe 2** | `Saf Parçalama [Sahte Paketsiz]` | **`%0 Hız Etkisi (Çok Hafif)`** | Seçili DNS + QUIC→TCP | Sahte paket göndermeden Dinamik Mid-SNI / ters parçalama + pasif DPI engelleme + QUIC hızlı TCP geçişi uygular. |
-| **Kademe 3** | `Akıllı Otomatik [Auto-TTL]` | **`Sıfır Takılma (Dengeli)`** | Seçili DNS + QUIC→TCP | Gelen `SYN+ACK` TTL değerinden dinamik Auto-TTL (`1-4-10`) hesaplayarak Dinamik Gerçekçi Sahte TLS + Mid-SNI parçalar. |
-| **Kademe 4** | `Auto-TTL + Port 5353 DNS` | **`Dengeli (Port 5353)`** | `OpenDNS 208.67.222.222:5353` + QUIC→TCP | 53. UDP portunu yönlendiren veya zehirleyen ISS'ler için Auto-TTL motorunu alternatif **5353** DNS portuyla birleştirir. |
-| **Kademe 5** | `Superonline BadSeq + 3'lü Parça` | **`Tam Güç (Katı ISS)`** | `AdGuard 94.140.14.140:5353` + QUIC→TCP | `SeqNum - 10000` BadSeq Dinamik Gerçekçi Sahte TLS paketi + 3'lü Dinamik ters TLS parçalama + eşit uzunluklu HTTP `Host` dönüşümü uygular. |
-| **Kademe 6** | `Tam Kalkan [BadSeq + Şifreli DoH]` | **`Maksimum Kalkan (DoH)`** | `DoH HTTPS (1.1.1.1 + Oto-Yedek)` + QUIC→TCP | En sert ISS filtreleri için `SuperonlineBadSeq` motorunu **Çoklu Yedekli Şifreli DoH Proxy (`Cloudflare → AdGuard → Google → OpenDNS`)** ve IPv6 DNS korumasıyla eşleştirir. |
+| **Kademe 1** | `Seçili Siteler (Liste Modu)` | **`%0 Hız Etkisi (En Hafif)`** | Seçili / Temiz DNS + QUIC→TCP | Yalnızca özel alan adı listenizdeki sitelere dokunur (`FilteredRobloxDiscord`); whitelist ve diğer tüm siteler ham hızda kalır. |
+| **Kademe 2** | `Hafif & Hızlı (%0 Kayıp)` | **`%0 Hız Etkisi (Çok Hafif)`** | Seçili / Temiz DNS + QUIC→TCP | Sahte paket göndermeden Dinamik Mid-SNI / ters parçalama + pasif DPI engelleme + QUIC hızlı TCP geçişi uygular. |
+| **Kademe 3** | `Akıllı Dengeli (Önerilen)` | **`Sıfır Takılma (Dengeli)`** | Seçili / Temiz DNS + QUIC→TCP | Gelen `SYN+ACK` TTL değerinden dinamik Auto-TTL (`1-4-10`) hesaplayarak Dinamik Gerçekçi Sahte TLS + Mid-SNI parçalar. |
+| **Kademe 4** | `Akıllı Dengeli + Alternatif DNS (5353)` | **`Dengeli (Port 5353)`** | `OpenDNS 208.67.222.222:5353` + QUIC→TCP | 53. UDP portunu yönlendiren veya zehirleyen ISS'ler için Akıllı Dengeli motorunu alternatif **5353** DNS portuyla birleştirir. |
+| **Kademe 5** | `Tam Güç (Katı ISS + 5353 DNS)` | **`Tam Güç (Katı ISS)`** | `AdGuard 94.140.14.140:5353` + QUIC→TCP | `SeqNum - 10000` BadSeq Dinamik Gerçekçi Sahte TLS paketi + 3'lü Dinamik ters TLS parçalama + eşit uzunluklu HTTP `Host` dönüşümü uygular. |
+| **Kademe 6** | `Maksimum Kalkan (Tam Güç + Şifreli DoH)` | **`Maksimum Kalkan (DoH)`** | `DoH HTTPS (1.1.1.1 + Oto-Yedek)` + QUIC→TCP | En sert ISS filtreleri için Tam Güç motorunu **Çoklu Yedekli Şifreli DoH Proxy (`Cloudflare → AdGuard → Google → OpenDNS`)** ve IPv6 DNS korumasıyla eşleştirir. |
 
 ### Sihirbazın Öne Çıkan Akıllı Özellikleri
 - **⚡ Erken Durdurma (`İlk geçen en hafif ayarda dur`):** Varsayılan olarak işaretlidir (`StopOnFirstPass`). 4 hedefin tamamından temiz geçen en hafif kademede taramayı durdurur, kazanan satırı vurgular; profil, DNS/DoH, QUIC, Dinamik Sahte TLS, Whitelist ve 2x Discord UDP Desync ayarlarını otomatik uygulayıp **Ağ/ISS Parmak İzi Hafızası**na kaydeder ve motoru başlatır.
@@ -103,11 +103,11 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 | Profil | Teknik Davranış | Ne Zaman Kullanılır? |
 | :--- | :--- | :--- |
-| **`Dengeli (Önerilen)`** *(Varsayılan)* | Gelen `SYN+ACK` TTL değerini izleyerek dinamik Auto-TTL (`1-4-10`, min. mesafe 3, bilinmiyorsa 4) ile `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Çoğu internette (Türk Telekom, TürkNet, Kablonet vb.) sorunsuz, takılmasız günlük kullanım için. |
-| **`Ultra Hızlı (%0 Kayıp)`** | Sahte paket göndermeden yalnızca Dinamik Mid-SNI / ters parçalama, pasif DPI engelleme ve DNS yönlendirme yapar. | Hafif engellerde ping ve indirme hızını `%0` etkileyerek maksimum hız istendiğinde. |
-| **`Klasik Modem Uyumlu`** | Sabit `TTL=5` geçerli checksum'lı `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için. |
-| **`Sadece Roblox & Discord`** | Yalnızca `lists/roblox_discord_only.txt` içindeki alan adlarına (whitelist hariç; SNI yoksa izin verilir) Auto-TTL + Dinamik Mid-SNI Ters Parçalama uygular. | Banka, e-Devlet, Steam ve diğer sitelere hiç dokunulmaması istendiğinde. |
-| **`Güçlü Engel Aşma (Superonline / Katı ISS)`** | `SeqNum = origSeq - 10000` (`TTL=128`) `DynamicFakeTls` sahte paketi + TLS için **3'lü Dinamik ters parçalama** + Port 80 HTTP için **eşit bayt uzunluklu** in-place `Host` değişimi uygular. | Superonline gibi sıkı engelleme yapan katı internet sağlayıcılarında. |
+| **`Akıllı Dengeli (Önerilen)`** *(Varsayılan)* | Gelen `SYN+ACK` TTL değerini izleyerek dinamik Auto-TTL (`1-4-10`, min. mesafe 3, bilinmiyorsa 4) ile `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Çoğu internette (Türk Telekom, TürkNet, Kablonet vb.) sorunsuz, takılmasız günlük kullanım için. |
+| **`Hafif & Hızlı (%0 Kayıp)`** | Sahte paket göndermeden yalnızca Dinamik Mid-SNI / ters parçalama, pasif DPI engelleme ve DNS yönlendirme yapar. | Hafif engellerde ping ve indirme hızını `%0` etkileyerek maksimum hız istendiğinde. |
+| **`Klasik Uyumluluk`** | Sabit `TTL=5` geçerli checksum'lı `DynamicFakeTls` sahte paketi + Dinamik Mid-SNI Ters Parçalama uygular. | Akıllı Dengeli modda sorun yaşayan eski modemler veya özel ağ kartları için. |
+| **`Seçili Siteler (Liste Modu)`** | Yalnızca `lists/roblox_discord_only.txt` içindeki alan adlarına (whitelist hariç; SNI yoksa izin verilir) Auto-TTL + Dinamik Mid-SNI Ters Parçalama uygular. | Yalnızca özel listenizdeki sitelerde çalışıp diğer sitelere hiç dokunulmaması istendiğinde. |
+| **`Tam Güç (Katı ISS)`** | `SeqNum = origSeq - 10000` (`TTL=128`) `DynamicFakeTls` sahte paketi + TLS için **3'lü Dinamik ters parçalama** + Port 80 HTTP için **eşit bayt uzunluklu** in-place `Host` değişimi uygular. | Superonline gibi sıkı engelleme yapan katı internet sağlayıcılarında. |
 
 ---
 
@@ -125,7 +125,7 @@ Harici `goodbyedpi.exe`, `.cmd` veya `.ps1` betikleriyle uğraşmanıza gerek yo
 
 ## 🛠️ Kaynak Koddan Derleme & SHA-256 Bütünlük Doğrulaması
 
-`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `E1B5BD46A7D0B9BF2EAC213FEAAE3FAE0A0177774A19D14C426E45C1A4A1B0CA` • `306,176` bayt)*:
+`RobloxDPITurbo.exe`, Windows 10/11 ile yerleşik gelen `.NET Framework 4.x x64` (`csc.exe`) derleyicisiyle harici bağımlılık olmadan deterministik biçimde derlenebilir ve `certutil` ile SHA-256 bütünlük özeti doğrulanabilir *(güncel ikili SHA-256: `7388E0609901E9E1E6EA18CAD0E37975201D84B21A2088B8FA05CEA7E6F38FC4` • `306,176` bayt)*:
 
 ```cmd
 C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe ^
