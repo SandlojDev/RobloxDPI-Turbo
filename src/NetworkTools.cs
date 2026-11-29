@@ -2178,16 +2178,77 @@ namespace RobloxDPITurbo
                     return false;
                 }
 
+                string workDir = Path.GetDirectoryName(exePath) ?? string.Empty;
+                string xmlContent =
+                    "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                    "<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                    "  <RegistrationInfo>\r\n" +
+                    "    <Description>VeloDPI otomatik baslatma gorevi</Description>\r\n" +
+                    "  </RegistrationInfo>\r\n" +
+                    "  <Triggers>\r\n" +
+                    "    <LogonTrigger>\r\n" +
+                    "      <Enabled>true</Enabled>\r\n" +
+                    "      <Delay>PT3S</Delay>\r\n" +
+                    "    </LogonTrigger>\r\n" +
+                    "  </Triggers>\r\n" +
+                    "  <Principals>\r\n" +
+                    "    <Principal id=\"Author\">\r\n" +
+                    "      <LogonType>InteractiveToken</LogonType>\r\n" +
+                    "      <RunLevel>HighestAvailable</RunLevel>\r\n" +
+                    "    </Principal>\r\n" +
+                    "  </Principals>\r\n" +
+                    "  <Settings>\r\n" +
+                    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                    "    <AllowHardTerminate>true</AllowHardTerminate>\r\n" +
+                    "    <StartWhenAvailable>true</StartWhenAvailable>\r\n" +
+                    "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n" +
+                    "    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n" +
+                    "    <Enabled>true</Enabled>\r\n" +
+                    "    <Hidden>false</Hidden>\r\n" +
+                    "    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n" +
+                    "    <WakeToRun>false</WakeToRun>\r\n" +
+                    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                    "    <Priority>5</Priority>\r\n" +
+                    "  </Settings>\r\n" +
+                    "  <Actions Context=\"Author\">\r\n" +
+                    "    <Exec>\r\n" +
+                    "      <Command>" + SecurityElement.Escape(exePath) + "</Command>\r\n" +
+                    "      <Arguments>--autostart</Arguments>\r\n" +
+                    "      <WorkingDirectory>" + SecurityElement.Escape(workDir) + "</WorkingDirectory>\r\n" +
+                    "    </Exec>\r\n" +
+                    "  </Actions>\r\n" +
+                    "</Task>\r\n";
+
+                string tempXmlPath = Path.Combine(Path.GetTempPath(), "VeloDPI_AutoStart_" + Guid.NewGuid().ToString("N") + ".xml");
+                string stdout = string.Empty;
+                string stderr = string.Empty;
+                int exitCode = -1;
+                try
+                {
+                    File.WriteAllText(tempXmlPath, xmlContent, Encoding.Unicode);
+                    string xmlArgs = string.Format("/Create /TN \"{0}\" /XML \"{1}\" /F", AutoStartTaskName, tempXmlPath);
+                    exitCode = RunProcessCapture("schtasks.exe", xmlArgs, 6000, out stdout, out stderr);
+                }
+                finally
+                {
+                    try { if (File.Exists(tempXmlPath)) File.Delete(tempXmlPath); } catch { }
+                }
+
+                if (exitCode == 0)
+                {
+                    return true;
+                }
+
+                // Fallback to CLI parameters if XML import is rejected by system policy
                 string taskRun = "\"" + exePath + "\" --autostart";
                 string escapedTaskRun = taskRun.Replace("\"", "\\\"");
                 string args = string.Format(
                     "/Create /TN \"{0}\" /TR \"{1}\" /SC ONLOGON /RL HIGHEST /F",
                     AutoStartTaskName,
                     escapedTaskRun);
-
-                string stdout;
-                string stderr;
-                int exitCode = RunProcessCapture("schtasks.exe", args, 6000, out stdout, out stderr);
+                exitCode = RunProcessCapture("schtasks.exe", args, 6000, out stdout, out stderr);
                 if (exitCode == 0)
                 {
                     return true;
